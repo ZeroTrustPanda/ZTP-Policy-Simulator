@@ -421,6 +421,20 @@ tr.sel td { background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
 
 .rtabs .rcopy { margin-left: auto; align-self: center; background: none; border: 1px solid var(--border); border-radius: 6px; color: var(--text-secondary); font: inherit; font-size: 12.5px; padding: 5px 10px; cursor: pointer; white-space: nowrap; }
 .rtabs .rcopy:hover { color: var(--text-primary); border-color: var(--text-muted); }
+.rtabs .rcopy + .rcopy { margin-left: 6px; }
+
+.inline-check { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--text-secondary); cursor: pointer; flex-wrap: wrap; }
+.inline-check input { width: auto; accent-color: var(--accent-blue); }
+.pending-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 1rem; padding: 10px 14px; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--accent-blue) 50%, transparent); background: color-mix(in srgb, var(--accent-blue) 10%, transparent); font-size: 13px; overflow-wrap: anywhere; }
+.recent-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 12px; }
+.recent-row:empty { display: none; }
+.recent-row .rl { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--text-muted); font-weight: 600; margin-right: 2px; }
+.recent-row .rchip { display: inline-flex; align-items: baseline; gap: 6px; max-width: 340px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-input); color: var(--text-primary); font: inherit; font-size: 12.5px; cursor: pointer; }
+.recent-row .rchip:hover { border-color: var(--accent-blue); }
+.recent-row .rchip .ri { flex: none; }
+.recent-row .rchip .rd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.recent-row .rchip .rs { color: var(--text-muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
+.recent-row .rclear { background: none; border: none; color: var(--text-muted); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -510,6 +524,7 @@ tr.sel td { background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
         </div>
       </section>
 
+      <div id="pendingSimBar"></div>
       <section id="step1" class="hidden">
         <div class="card">
           <div class="card-header"><h2>Connect to Zscaler</h2><p>OneAPI client credentials from ZIdentity. Used only to read policy and activity.</p></div>
@@ -524,6 +539,7 @@ tr.sel td { background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
             <button class="btn btn-ghost" id="btnDemo">Try with sample policies</button>
             <span class="msg" id="connMsg"></span>
           </div>
+          <label class="inline-check"><input type="checkbox" id="autoLoad" checked> Load policies right after connecting <span class="form-hint">(every product your key can reach; change the selection in Load policies)</span></label>
           <div id="probeOut" style="margin-top:14px"></div>
         </div>
       </section>
@@ -623,6 +639,7 @@ tr.sel td { background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
             </div>
           </div>
           <div class="btn-group"><button class="btn btn-primary" id="btnSim">Simulate</button><button class="btn btn-ghost" id="btnLookup" title="Zscaler URL category lookup for the destination (up to 100, separated by commas or spaces)">🏷 Look up category</button><button class="btn btn-ghost" id="btnLocal" title="Run DNS, TCP, TLS and 'am I going through Zscaler?' checks from this computer">🩺 Test from this computer</button><span class="msg" id="simMsg"></span></div>
+          <div id="recentRow" class="recent-row"></div>
         </div>
         <div id="localOut"></div>
         <div id="lookupOut"></div>
@@ -866,19 +883,23 @@ function simulateDest(d) {
     $('pacText').value = d.pac;
   }
   const what = `${d.target}${d.port && !/:\/\//.test(d.target) ? ':' + d.port : ''}`;
+  const who = setWhoFrom(d);
   if (!loaded) {
-    go(sid && !demo ? 2 : 1);
-    toast('Destination ready in the simulator', `${what} from the ${d.source || 'toolkit'} is filled in. Connect and load policies (or open a snapshot, or try the sample policies), then press Simulate.`);
+    pendingSim = { label: `${what}${who ? ' as ' + who : ''}`, from: d.source || 'toolkit', state: Object.assign(formState(), wantDevice ? { device: wantDevice } : {}) };
+    go(sid && !demo ? 2 : 1); showPendingBar();
+    toast('Ready in the simulator', `${what}${who ? ' as ' + who : ''} from the ${d.source || 'toolkit'} is filled in. It runs as soon as policies are loaded (connect, open a snapshot, or try the sample policies).`);
     return;
   }
   go(3);
-  $('btnSim').click();
-  toast('Simulating', `${what} from the ${d.source || 'toolkit'}${d.pac ? ', with the PAC file' : ''}.`);
+  autoRun();
+  toast('Simulating', `${what}${who ? ' as ' + who : ''} from the ${d.source || 'toolkit'}${d.pac ? ', with the PAC file' : ''}.`);
 }
 window.addEventListener('message', (ev) => {
   if (ev.origin !== location.origin || !ev.data || ev.data.type !== 'ztp-simulate') return;
   const d = ev.data;
-  simulateDest({ target: String(d.target || '').slice(0, 500), port: parseInt(d.port, 10) || null, protocol: d.protocol, source: String(d.source || 'ZCC Log Explorer').slice(0, 60) });
+  const str = (x, n) => (x == null ? '' : String(x).slice(0, n));
+  simulateDest({ target: str(d.target, 500), port: parseInt(d.port, 10) || null, protocol: d.protocol, source: str(d.source || 'ZCC Log Explorer', 60),
+    user: str(d.user, 200), device: d.device ? { hostname: str(d.device.hostname, 200), udid: str(d.device.udid, 200) } : null });
 });
 function go(n) {
   if (!canGo(n)) return;
@@ -977,11 +998,26 @@ $('btnConnect').onclick = async () => {
     $('connMsg').textContent = '';
     setLoaded(null); $('loadTable').innerHTML = ''; $('btnToSim').classList.add('hidden'); $('loadMsg').textContent = ''; $('btnLoad').textContent = 'Load policies';
     go(2);
+    $('btnConnect').disabled = false;
+    // Connect and load in one go: start loading right away unless ZPA still needs its customer ID.
+    if ($('autoLoad').checked) {
+      // ZPA needs a customer ID the token didn't carry: load everything else now; ZPA can be added from Load policies.
+      const skipZpa = zpaCb().checked && !zpaCust.customerId && !$('zpac').value.trim();
+      if (skipZpa) { zpaCb().checked = false; zpaCb().closest('.chip').classList.remove('on'); syncZpaChip(); }
+      if (await loadPolicies({ auto: true })) {
+        if (skipZpa) { zpaCb().checked = true; zpaCb().closest('.chip').classList.add('on'); syncZpaChip(); $('loadMsg').innerHTML += ' <span class="form-hint">ZPA wasn\'t loaded: its customer ID isn\'t in your API token. Enter it above and Reload policies to add ZPA.</span>'; }
+        go(3);
+        if (!runPendingSim()) toast('Policies loaded', `Ready to simulate.${skipZpa ? ' ZPA was skipped: enter its customer ID in Load policies to add it.' : ''}`);
+      } else if (skipZpa) { zpaCb().checked = true; zpaCb().closest('.chip').classList.add('on'); syncZpaChip(); }
+    }
+    return;
   } catch (e) { msg('connMsg', e.message); }
   $('btnConnect').disabled = false;
 };
+$('autoLoad').checked = (() => { try { return localStorage.getItem('ztp-sim.autoload') !== '0'; } catch { return true; } })();
+$('autoLoad').addEventListener('change', () => { try { localStorage.setItem('ztp-sim.autoload', $('autoLoad').checked ? '1' : '0'); } catch {} });
 $('btnDemo').onclick = async () => {
-  try { const j = await api('/api/connect', { demo: true }); sid = j.sessionId; demo = true; setAuth('Sample policies', true); setLoaded(j.snapshot); go(3); }
+  try { const j = await api('/api/connect', { demo: true }); sid = j.sessionId; demo = true; setAuth('Sample policies', true); setLoaded(j.snapshot); go(3); runPendingSim(); }
   catch (e) { msg('connMsg', e.message); }
 };
 $('btnDisconnect').onclick = async () => {
@@ -995,7 +1031,7 @@ $('snapFile').onchange = async () => {
   try { parsed = JSON.parse(await f.text()); } catch { toast('Couldn\'t open snapshot', `${f.name} isn't a JSON file.`, false); $('snapFile').value = ''; return; }
   try {
     const j = await api('/api/snapshot/open', { snapshot: parsed });
-    sid = j.sessionId; demo = true; setAuth('Offline snapshot · ' + (j.tenant || f.name), true); setLoaded(j.snapshot); $('simOut').innerHTML = ''; go(3);
+    sid = j.sessionId; demo = true; setAuth('Offline snapshot · ' + (j.tenant || f.name), true); setLoaded(j.snapshot); $('simOut').innerHTML = ''; go(3); runPendingSim();
     toast('Snapshot opened', `${f.name}${j.tenant ? ' · ' + j.tenant : ''} — simulating offline against the saved policy.`);
   } catch (e) { toast('Couldn\'t open snapshot', e.message, false); }
   $('snapFile').value = '';
@@ -1019,11 +1055,13 @@ function renderJob(job) {
   const rows = Object.values(job.items || {}).map((x) => `<tr><td>${esc(x.label)}</td><td>${icon[x.state] || esc(x.state)}</td><td style="text-align:right">${x.count != null ? esc(x.count) : ''}</td><td><span class="form-hint">${esc(x.error || '')}</span></td></tr>`).join('');
   $('loadTable').innerHTML = rows ? `<table><tr><th>Policy set</th><th>Status</th><th style="text-align:right">Objects</th><th>Detail</th></tr>${rows}</table>` : '';
 }
-$('btnLoad').onclick = async () => {
+// Load the selected products. Returns true once a snapshot is loaded (some policy sets may still have failed).
+async function loadPolicies() {
   const groups = [...document.querySelectorAll('.grp:checked')].map((c) => c.value);
-  if (!groups.length) { msg('loadMsg', 'Pick at least one product.'); return; }
+  if (!groups.length) { msg('loadMsg', 'Pick at least one product.'); return false; }
   $('btnLoad').disabled = true;
-  if (!(await ensureZpaId())) { $('btnLoad').disabled = false; return; } $('btnToSim').classList.add('hidden'); $('loadMsg').innerHTML = '<span class="spinner"></span> Loading policies…';
+  if (!(await ensureZpaId())) { $('btnLoad').disabled = false; return false; } $('btnToSim').classList.add('hidden'); $('loadMsg').innerHTML = '<span class="spinner"></span> Loading policies…';
+  let ok = false;
   try {
     await api('/api/load', { groups });
     for (;;) {
@@ -1033,13 +1071,15 @@ $('btnLoad').onclick = async () => {
       if (st.job && st.job.done) {
         const items = Object.values(st.job.items || {}), bad = items.filter((i) => i.state === 'error').length, na = items.filter((i) => i.state === 'na').length;
         $('loadMsg').innerHTML = st.job.error ? `<span class="err">${esc(st.job.error)}</span>` : `Loaded ${items.length - bad - na} of ${items.length - na} policy sets.` + (na ? ` ${na} not subscribed on this tenant.` : '') + (bad ? ` <span class="err">${bad} failed — those checks will show as not evaluated.</span>` : '');
-        setLoaded(st.snapshot); $('btnToSim').classList.remove('hidden'); break;
+        setLoaded(st.snapshot); $('btnToSim').classList.remove('hidden'); ok = !st.job.error && !!st.snapshot; break;
       }
     }
   } catch (e) { msg('loadMsg', e.message); }
   $('btnLoad').disabled = false; $('btnLoad').textContent = 'Reload policies';
-};
-$('btnToSim').onclick = () => go(3);
+  return ok;
+}
+$('btnLoad').onclick = async () => { if (await loadPolicies() && pendingSim) { go(3); runPendingSim(); } };
+$('btnToSim').onclick = () => { go(3); runPendingSim(); };
 
 // ---------- step 3: form ----------
 (function initSections() {
@@ -1268,7 +1308,7 @@ let cmpPicks = [], cmpRes = [], cmpTimer = null, cmpAct = -1;
 function renderCmp() {
   $('cmpPills').innerHTML = cmpPicks.map((p, i) => `<span class="pill">${cmpPicks.length === 2 ? `<span class="who-tag">${i ? 'B' : 'A'}</span>` : ''}${p.kind === 'user' ? '👤' : '👥'} ${esc(p.name)}${p.email && p.email !== p.name ? ` <span style="opacity:.75">${esc(p.email)}</span>` : ''}<button data-i="${i}" title="Remove">×</button></span>`).join('');
   $('cmpQ').disabled = cmpPicks.length >= 2;
-  $('cmpQ').placeholder = cmpPicks.length >= 2 ? 'Comparing two — remove one to change' : cmpPicks.length ? 'Add a second user or group to compare…' : 'Type a name, email or group…';
+  $('cmpQ').placeholder = cmpPicks.length >= 2 ? 'Comparing two — remove one to change' : cmpPicks.length ? 'Add a second to compare…' : 'Type a name, email or group…';
   $('btnSim').textContent = cmpPicks.length === 2 ? 'Compare' : 'Simulate';
 }
 function addPick(x) {
@@ -1360,7 +1400,7 @@ function renderSimResult(j) {
   const tiles = `<div class="tiles">${actionTile(s, c, j.modules)}${basedOnTile(s, c)}</div>`;
   const rest = changeCard(s, c, j.modules) + forwardingCard(j.modules.find((m) => m.module.startsWith('Forwarding')), s);
   const tab = (id, label, on) => `<button class="${on ? 'on' : ''}" data-rtab="${id}">${label}</button>`;
-  return head + `<div class="seg rtabs">${tab('sum', '📋 Result', true)}${tab('path', '🧭 Decision path', false)}${tab('mods', '🧩 Every module', false)}<button class="rcopy" data-copysum title="Copy the result and every reason as plain text, for a ticket or chat">⧉ Copy summary</button></div>`
+  return head + `<div class="seg rtabs">${tab('sum', '📋 Result', true)}${tab('path', '🧭 Decision path', false)}${tab('mods', '🧩 Every module', false)}<button class="rcopy" data-copylink title="Copy a link that fills in and runs this simulation (against whatever policy the person opening it has loaded). No credentials or policy data are in the link.">🔗 Copy link</button><button class="rcopy" data-copysum title="Copy the result and every reason as plain text, for a ticket or chat">⧉ Copy summary</button></div>`
     + `<div data-rpane="sum">${tiles}${window.DecisionPath && DecisionPath.netCard ? DecisionPath.netCard(j) : ''}${rest}</div><div data-rpane="path" class="hidden">${pathTab(j)}</div><div data-rpane="mods" class="hidden">${modulesCard(j.modules, s)}</div>`;
 }
 // Decision path tab: the flowchart, what was simulated, and every step with its rules, criteria and conditions.
@@ -1451,19 +1491,23 @@ $('btnSim').onclick = async () => {
     const body = formBody();
     if (body.picks.length === 2) {
       const j = await api('/api/simulate', body);
-      lastSim = { body, result: j.compare[0] };
+      lastSim = { body, result: j.compare[0], state: formState() };
+      saveRecent(lastSim.state, 'COMPARED');
       const errs = Object.keys((j.snapshot && j.snapshot.errors) || {});
       const inc = j.compare.find((r) => r.summary && (r.summary.incomplete || []).length);
       $('simOut').innerHTML = (inc ? incompleteBox(inc.summary) : '') + compareView(j);
       $('simMsg').textContent = ''; $('btnSim').disabled = false; return;
     }
+    const state = formState();
     const j = await api('/api/simulate', body);
-    lastSim = { body, result: j };
+    lastSim = { body, result: j, state };
+    saveRecent(state, j.summary && j.summary.overall);
     const s = j.summary, c = j.context;
     rankingOn = !!c.adminRanking;
     const errs = Object.keys((j.snapshot && j.snapshot.errors) || {});
     $('simOut').innerHTML = renderSimResult(j);
     $('simMsg').textContent = '';
+    if (scrollToResult) { scrollToResult = false; setTimeout(() => $('simOut').scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); }
   } catch (e) {
     const timeout = /time ?out|ETIMEDOUT|504|408/i.test(e.message);
     $('simMsg').textContent = '';
@@ -2015,13 +2059,33 @@ async function loadDevices() {
   if (devFor === user) return;
   devFor = user; selDevice = null; devList = [];
   $('devRow').classList.remove('hidden'); $('devRow').innerHTML = '<div class="form-hint"><span class="spinner"></span> Looking up Client Connector devices…</div>';
+  devicesBusy = true;
   try {
     const j = await api('/api/devices', { user });
     if (devFor !== user) return;
     devList = j.devices || []; selDevice = j.selected ? j.selected.udid : null;
     for (const d of devList) if (j.selected && d.udid === j.selected.udid) Object.assign(d, { health: j.selected.health });
     renderDevices(j.selected);
+    applyWantDevice();
   } catch (e) { $('devRow').innerHTML = `<div class="form-hint">💻 ${esc(e.message)}</div>`; }
+  finally { if (devFor === user) devicesBusy = false; }
+}
+// A device named by a log bundle, a shared link or a recent simulation: select it once the user's devices are listed.
+let devicesBusy = false, wantDevice = null;
+function applyWantDevice() {
+  if (!wantDevice || !devList.length) return;
+  const w = wantDevice, lc = (x) => String(x || '').toLowerCase();
+  const d = devList.find((x) => (w.udid && lc(x.udid) === lc(w.udid))) || devList.find((x) => w.hostname && lc(x.hostname) === lc(w.hostname));
+  wantDevice = null;
+  if (!d) { toast('Device not found', `${w.hostname || w.udid} isn't one of this user's Client Connector devices; simulating with ${selDevice ? 'their most recent device' : 'any device'}.`, false); return; }
+  if (selDevice !== d.udid) { selDevice = d.udid; renderDevices(); }
+}
+// Run the simulation for a hand-off, recent entry or shared link, then bring the result into view.
+let scrollToResult = false;
+function autoRun() { runWhenDevicesReady(() => { scrollToResult = true; $('btnSim').click(); }); }
+function runWhenDevicesReady(fn) {
+  const t0 = Date.now();
+  (function wait() { if (!devicesBusy || Date.now() - t0 > 10000) fn(); else setTimeout(wait, 150); })();
 }
 $('devRow').addEventListener('click', async (e) => {
   const d = e.target.closest('.dev'); if (!d) return;
@@ -2093,10 +2157,142 @@ $('btnDiag').onclick = async () => {
 };
 $('btnDiagClose').onclick = () => go(step);
 refreshSidebar();
+
+// ---------- form state: recent simulations, shareable links, hand-offs from the other tools ----------
+// The whole single-transaction form (fields, open sections, traffic source, user/group picks, device) as plain data.
+const FORM_SKIP = new Set(['cmpQ']);
+const formFields = () => [...document.querySelectorAll('#singlePanel input[id], #singlePanel select[id], #singlePanel textarea[id]')].filter((el) => !FORM_SKIP.has(el.id) && el.type !== 'checkbox' && el.type !== 'file');
+function formState() {
+  const values = {};
+  for (const el of formFields()) if (el.value) values[el.id] = el.value;
+  const dv = selDevice && devList.find((d) => d.udid === selDevice);
+  return { v: 1, src: trafficSrc, values, secs: [...document.querySelectorAll('#secChips input[data-sec]:checked')].map((c) => c.dataset.sec),
+    picks: cmpPicks.map(({ kind, name, email, source }) => ({ kind, name, email: email || '', source: source || '' })),
+    device: selDevice ? { udid: selDevice, hostname: (dv && dv.hostname) || '' } : null, zpa: $('useZpa').checked };
+}
+function applyState(st) {
+  if (!st || st.v !== 1) return;
+  if (typeof setMode === 'function') setMode('single');
+  setSrc(st.src);
+  const values = st.values || {};
+  for (const el of formFields()) el.value = values[el.id] != null ? String(values[el.id]) : el.tagName === 'SELECT' ? el.options[0].value : '';
+  const secs = new Set(st.secs || []);
+  if ((st.picks || []).length) secs.add('secWho');
+  document.querySelectorAll('#secChips input[data-sec]').forEach((cb) => {
+    const want = secs.has(cb.dataset.sec);
+    if (cb.checked !== want) { cb.checked = want; cb.dispatchEvent(new Event('change')); }
+  });
+  wantDevice = st.device && (st.device.udid || st.device.hostname) ? st.device : null;
+  cmpPicks = (st.picks || []).slice(0, 2).map((p) => ({ kind: p.kind === 'group' ? 'group' : 'user', name: String(p.name || ''), email: String(p.email || ''), source: String(p.source || 'shared') })).filter((p) => p.name);
+  if (devFor && !(cmpPicks[0] && (cmpPicks[0].email || cmpPicks[0].name) === devFor)) devFor = null;
+  renderCmp(); applyWantDevice();
+  if (st.zpa != null && zpaLoaded) $('useZpa').checked = !!st.zpa;
+}
+// Simulate as the user (and on the device) a log bundle or another tool named.
+function setWhoFrom(d) {
+  if (!d.user || trafficSrc === 'workload') return '';
+  cmpPicks = [{ kind: 'user', name: d.user, email: /@/.test(d.user) ? d.user : '', source: d.source || 'logs' }];
+  const cb = document.querySelector('#secChips input[data-sec="secWho"]');
+  if (cb && !cb.checked) { cb.checked = true; cb.dispatchEvent(new Event('change')); }
+  wantDevice = d.device && (d.device.udid || d.device.hostname) ? d.device : null;
+  devFor = null; renderCmp(); applyWantDevice();
+  return d.user + (d.device && d.device.hostname ? ` on ${d.device.hostname}` : '');
+}
+const stateLabel = (st) => {
+  const v = st.values || {};
+  const dest = v.target || 'any destination';
+  const port = v.port ? `${(v.protocol || 'tcp').toUpperCase()}/${v.port}` : '';
+  const who = st.src === 'workload' ? (v.wlSourceIp ? 'workload ' + v.wlSourceIp : 'workload') : (st.picks || []).map((p) => p.name).join(' vs ');
+  return { dest, sub: [port, who, st.device && st.device.hostname ? 'on ' + st.device.hostname : '', v.location ? '@ ' + v.location : ''].filter(Boolean).join(' · ') };
+};
+
+// Waiting to run: a simulation handed over before policies were loaded runs as soon as they are.
+let pendingSim = null;
+function showPendingBar() {
+  const bar = $('pendingSimBar');
+  if (!pendingSim) { bar.innerHTML = ''; return; }
+  bar.innerHTML = `<div class="pending-bar"><span>⏳ Waiting to run <b>${esc(pendingSim.label)}</b> from the ${esc(pendingSim.from)} — it runs as soon as policies are loaded${sid ? '' : ' (connect, open a snapshot or try the sample policies)'}.</span><button class="btn btn-ghost btn-sm" id="pendingCancel">Cancel</button></div>`;
+  $('pendingCancel').onclick = () => { pendingSim = null; showPendingBar(); };
+}
+function runPendingSim() {
+  if (!pendingSim || !loaded) return false;
+  const p = pendingSim; pendingSim = null; showPendingBar();
+  go(3); applyState(p.state);
+  autoRun();
+  toast('Simulating', `${p.label} from the ${p.from}.`);
+  return true;
+}
+
+// Recent simulations (this browser tab only), re-run with one click.
+const RECENT_KEY = 'ztp-sim.recent';
+const recentList = () => { try { return JSON.parse(sessionStorage.getItem(RECENT_KEY) || '[]'); } catch { return []; } };
+function saveRecent(state, overall) {
+  const key = JSON.stringify(state);
+  const list = recentList().filter((r) => JSON.stringify(r.state) !== key);
+  list.unshift({ state, overall: overall || '', at: Date.now() });
+  try { sessionStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 8))); } catch {}
+  renderRecent();
+}
+const VICON = { BLOCKED: '⛔', ALLOWED: '✅', BYPASSED: '↪', ISOLATED: '🧪', CAUTIONED: '⚠️', COMPARED: '⚖️' };
+function renderRecent() {
+  const list = recentList();
+  $('recentRow').innerHTML = list.length ? `<span class="rl">Recent</span>${list.map((r, i) => { const l = stateLabel(r.state); return `<button type="button" class="rchip" data-recent="${i}" title="Run again: ${esc(l.dest)}${l.sub ? ' · ' + esc(l.sub) : ''} (${esc(r.overall || '')}, ${new Date(r.at).toLocaleTimeString()})"><span class="ri">${VICON[r.overall] || '•'}</span><span class="rd">${esc(l.dest)}</span>${l.sub ? `<span class="rs">${esc(l.sub)}</span>` : ''}</button>`; }).join('')}<button type="button" class="rclear" id="recentClear" title="Forget these">Clear</button>` : '';
+}
+$('recentRow').addEventListener('click', (e) => {
+  if (e.target.closest('#recentClear')) { try { sessionStorage.removeItem(RECENT_KEY); } catch {} renderRecent(); return; }
+  const b = e.target.closest('[data-recent]'); if (!b) return;
+  const r = recentList()[+b.dataset.recent]; if (!r) return;
+  applyState(r.state);
+  autoRun();
+});
+renderRecent();
+
+// Shareable links: #simulator?s=<base64url JSON of the form state>. No session, credentials or policy data.
+const b64u = { enc: (s) => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+  dec: (s) => decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/')))) };
+function shareUrl(state) {
+  let st = state;
+  let url = `${location.origin}${location.pathname}#simulator?s=${b64u.enc(JSON.stringify(st))}`;
+  if (url.length > 7000 && st.values && st.values.pacText) { // keep links short enough for chat and tickets
+    st = Object.assign({}, st, { values: Object.assign({}, st.values, { pacText: '' }) });
+    url = `${location.origin}${location.pathname}#simulator?s=${b64u.enc(JSON.stringify(st))}`;
+    return { url, trimmed: true };
+  }
+  return { url, trimmed: false };
+}
+function sharedFromHash() {
+  const m = /^#simulator\?(?:.*&)?s=([A-Za-z0-9_-]+)/.exec(location.hash || '');
+  if (!m) return null;
+  try {
+    const st = JSON.parse(b64u.dec(m[1]));
+    if (!st || st.v !== 1 || typeof st.values !== 'object') return null;
+    for (const [k, v] of Object.entries(st.values)) if (typeof v !== 'string' || !$(k)) delete st.values[k]; else st.values[k] = v.slice(0, 20000);
+    return st;
+  } catch { return null; }
+}
+function openShared(st = sharedFromHash()) {
+  if (!st) return false;
+  history.replaceState(null, '', location.pathname + location.search + '#simulator');
+  const l = stateLabel(st);
+  pendingSim = { label: `${l.dest}${l.sub ? ' (' + l.sub + ')' : ''}`, from: 'shared link', state: st };
+  if (loaded) { runPendingSim(); return true; }
+  applyState(st); showPendingBar();
+  return true;
+}
+document.addEventListener('click', async (e) => {
+  if (!e.target.closest('[data-copylink]') || !lastSim || !lastSim.state) return;
+  const { url, trimmed } = shareUrl(lastSim.state);
+  try { await navigator.clipboard.writeText(url); }
+  catch { const t = document.createElement('textarea'); t.value = url; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
+  toast('Link copied', `Opening it fills in this simulation and runs it against the policy the person has loaded (their own key, snapshot or the sample policies).${trimmed ? ' The PAC file was left out to keep the link short.' : ''}`);
+});
 // Start on the tool in the address (#simulator, #zcc, #pcap, #pac) or the home page.
-const toolFromHash = () => ({ simulator: 'sim', zcc: 'zcc', pcap: 'pcap', pac: 'pac' }[(location.hash || '').slice(1)] || 'home');
+const toolFromHash = () => ({ simulator: 'sim', zcc: 'zcc', pcap: 'pcap', pac: 'pac' }[(location.hash || '').slice(1).split('?')[0]] || 'home');
+// Read a shared link before opening the tool: opening it rewrites the address to plain #simulator.
+const sharedAtStart = sharedFromHash();
 openTool(toolFromHash());
-window.addEventListener('hashchange', () => { if (toolFromHash() !== tool) openTool(toolFromHash()); });
+if (openShared(sharedAtStart) && !loaded) go(1);
+window.addEventListener('hashchange', () => { const sh = sharedFromHash(); if (toolFromHash() !== tool || sh) openTool(toolFromHash()); if (openShared(sh) && !loaded) go(sid && !demo ? 2 : 1); });
 
 // Theme: System → Light → Dark. Shared with the embedded tools through localStorage (see theme.js).
 (function initThemeBtn() {

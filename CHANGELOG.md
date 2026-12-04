@@ -10,6 +10,10 @@
 - **UX pass:** automated audit of every screen in both themes at 1440 / 1024 / 390 px. Fixed: decision-path tab overflowing the window, criteria spilling out of narrow panels (container queries), badges pushed out of module headers, cut-off placeholders, capture stat labels, phone layout (menu becomes a scrolling row, header wraps, no sideways scroll).
 - **Several tenants at once:** test with two tenants / API clients loading and simulating concurrently (separate tokens, policy and results; one disconnecting doesn't affect the other).
 - Fixed: a network service referenced without an id matched the first service in the list.
+- **Connect and load in one step** (default, remembered): Connect loads every reachable product and opens Simulate; ZPA without a known customer ID is skipped with instructions instead of blocking.
+- **Recent simulations** (last 8 in the tab) with one-click re-run; **🔗 Copy link** shares a simulation (form state only, no credentials or policy data) that runs against the opener's loaded policy, waiting until policies are loaded if needed.
+- **Log Explorer → Simulator hand-off brings the user and device:** the bundle's Client Connector login, device name and OS (`AppInfo.xml`) and device IDs (`log-<ID>/`, `*_<ID>.db`); the simulator picks that device from the user's Client Connector devices. One-click Simulate column in Web Traffic and Applications. Hand-offs made before policies are loaded wait in a banner and run once they are; results scroll into view. Validated on the real 1.87 GB export (device EC2 host and OS found; not enrolled, so only the Windows logon user, which is shown but not used).
+- Optional browser end-to-end checks in `test/e2e/` (28 checks per theme).
 
 ## 2.0.0 — 2026-11-20
 - Renamed to **Zscaler Policy Troubleshooting Toolkit** (by ZeroTrustPanda). New home page with four tools; left menu gains a Troubleshooting section. Executables are now `Zscaler-Troubleshooting-Toolkit(.exe)`; download zips keep their old names for the 1.8.x update prompt.

@@ -170,6 +170,50 @@ function parseInto(text, fileIdx, cols) {
  * Expand an uploaded blob into a flat list of {name, text} log files.
  * Handles ZCC "Export Logs" bundles, which nest rotated .log.zip files inside the outer zip.
  */
+// ---- device identity in a bundle (for "simulate as this user on this device") ----
+// Client Connector names per-device files with a 40-hex device ID: log-<ID>/ folders, tray_notifications_<ID>.db,
+// upm_device_*_<ID>.db.
+function deviceIdFromName(n) {
+  const m = /(?:^|\/)log-([0-9a-f]{32,64})\//i.exec(n) || /_([0-9a-f]{32,64})\.db$/i.exec(n);
+  return m ? m[1].toUpperCase() : null;
+}
+// AppInfo.xml carries `systeminfo` (Windows) or system profile output (macOS): the machine name and OS.
+function appInfoMeta(text) {
+  const t = String(text || '');
+  const host = (/^\s*Host Name:\s*(\S+)/im.exec(t) || /^\s*(?:Computer ?Name|LocalHostName|HostName)\s*[:=]\s*(\S[^\r\n]*)/im.exec(t) || [])[1];
+  const os = (/^\s*OS Name:\s*([^\r\n]+)/im.exec(t) || /^\s*(?:System Version|ProductName)\s*[:=]\s*([^\r\n]+)/im.exec(t) || [])[1];
+  if (!host && !os) return null;
+  return { hostname: host ? host.trim() : null, os: os ? os.trim().replace(/^Microsoft\s+/i, '') : null };
+}
+// Who was signed in to Client Connector, from log lines: the enrolled login (an email) when there is one, else the
+// Windows logon account. Returns { user, users: [{ user, n, last, how }] }.
+const USER_RX = [
+  { re: /(?:loginName|login name|userName|user name|username|userId|upn|user)\s*["']?\s*[:=]\s*["']?([^\s"',;<>()\[\]]+@[^\s"',;<>()\[\]]+\.[a-z]{2,})/i, how: 'Client Connector login' },
+  { re: /(?:Logon SID full user name|Domain\\Username)\s*:\s*([^\s\\]+\\[^\s\\]+)/i, how: 'Windows logon', win: true },
+];
+function findUsers(tl) {
+  const seen = new Map();
+  const n = tl.length;
+  for (let i = 0; i < n; i++) {
+    const m0 = tl.msg(i);
+    if (m0.length > 4000 || !(m0.includes('@') || m0.includes('Logon SID') || m0.includes('Username'))) continue;
+    for (const r of USER_RX) {
+      const m = r.re.exec(m0);
+      if (!m) continue;
+      let u = m[1].replace(/[.)\]]+$/, '');
+      if (r.win) { u = u.split('\\').pop(); if (/^(system|local service|network service)$/i.test(u)) continue; }
+      if (/^(noreply|no-reply|support|admin)@/i.test(u)) continue;
+      const k = u.toLowerCase();
+      const rec = seen.get(k) || { user: u, n: 0, last: 0, how: r.how };
+      rec.n++; rec.last = Math.max(rec.last, tl.ts[i] || 0);
+      seen.set(k, rec);
+      break;
+    }
+  }
+  const users = [...seen.values()].sort((a, b) => (b.how === 'Client Connector login') - (a.how === 'Client Connector login') || b.last - a.last || b.n - a.n);
+  return { user: users[0] ? users[0].user : null, users: users.slice(0, 5) };
+}
+
 function expandUpload(name, bytes, opts = {}, depth = 0) {
   const out = [];
   const isZip = bytes.length > 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
@@ -177,10 +221,14 @@ function expandUpload(name, bytes, opts = {}, depth = 0) {
     if (depth > 4) return out;
     let files;
     try {
-      // Inflate only what the loop below keeps: log files and nested rotated .log.zip files.
-      const want = (inner) => {
+      // Inflate only what the loop below keeps: log files, nested rotated .log.zip files and AppInfo.xml (device name).
+      // Device IDs come from names alone (log-<id>/ folders, *_<id>.db files), so nothing else is inflated.
+      const want = (inner, usize) => {
         const b = path.basename(inner);
         if (b.startsWith('.') || inner.includes('__MACOSX')) return false;
+        const id = deviceIdFromName(inner);
+        if (id && !out.some((x) => x.meta && x.meta.deviceId === id)) out.push({ name: inner, meta: { deviceId: id } });
+        if (/^AppInfo\.xml$/i.test(b)) return !usize || usize < 8 * 1048576;
         if (/\.zip$/i.test(b)) { const logName = b.replace(/\.zip$/i, ''); return !/\.log$/i.test(logName) || isLogFileName(logName, opts); }
         return isLogFileName(b, opts);
       };
@@ -198,6 +246,7 @@ function expandUpload(name, bytes, opts = {}, depth = 0) {
       if (inner.endsWith('/') || data.length === 0) continue;
       const innerName = path.basename(inner);
       if (innerName.startsWith('.') || inner.includes('__MACOSX')) continue;
+      if (/^AppInfo\.xml$/i.test(innerName)) { const m = appInfoMeta(decode(data)); if (m) out.push({ name: inner, meta: Object.assign(m, deviceIdFromName(inner) ? { deviceId: deviceIdFromName(inner) } : {}) }); continue; }
       if (/\.zip$/i.test(innerName)) {
         // Rotated logs are named like X.log.zip; apply the name filter before inflating them.
         const logName = innerName.replace(/\.zip$/i, '');
@@ -209,6 +258,7 @@ function expandUpload(name, bytes, opts = {}, depth = 0) {
     }
     return out;
   }
+  if (/^AppInfo\.xml$/i.test(path.basename(name))) { const m = appInfoMeta(decode(bytes)); if (m) out.push({ name, meta: m }); return out; }
   if (isLogFileName(name, opts) || depth === 0) out.push({ name: path.basename(name), text: decode(bytes) });
   return out;
 }
@@ -331,4 +381,5 @@ function buildTimeline(files) {
   return tl;
 }
 
-module.exports = { TS_MODE, LEVELS, FLAG_NOISE, FLAG_ZPA, FLAG_ZIA, classifyFile, isLogFileName, expandUpload, Timeline, buildTimeline };
+module.exports = {
+  findUsers, appInfoMeta, deviceIdFromName, TS_MODE, LEVELS, FLAG_NOISE, FLAG_ZPA, FLAG_ZIA, classifyFile, isLogFileName, expandUpload, Timeline, buildTimeline };

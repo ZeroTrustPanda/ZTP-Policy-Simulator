@@ -104,6 +104,9 @@ const routes = [
     async (_m, req) => {
       const body = await readJson(req);
       const d = createDataset(String(body.name || 'Upload').slice(0, 200), 'upload', req.owner);
+      // Device IDs the browser read from the bundle's file names (it doesn't send those files).
+      const ids = body.hints && Array.isArray(body.hints.deviceIds) ? body.hints.deviceIds : [];
+      for (const id of ids.slice(0, 10)) if (/^[0-9A-F]{32,64}$/i.test(String(id))) d.devMeta.push({ deviceId: String(id).toUpperCase() });
       return d.meta();
     },
   ],
@@ -116,6 +119,7 @@ const routes = [
       if (!files.length) throw new HttpError(404, `No ZCC logs found in ${dirs.join(', ') || '(no known directories for this OS)'}. Set ZCC_LOG_DIRS to point at your log folder.`);
       const d = createDataset(`This machine (${new Date().toLocaleString()})`, 'local', req.owner);
       d.addFiles(files);
+      d.devMeta.push({ hostname: require('node:os').hostname(), os: `${require('node:os').type()} ${require('node:os').release()}` }); // these are this machine's logs
       for (const s of skipped) d.warnings.push(`Skipped ${s}`);
       d.finalize();
       return d.summary();

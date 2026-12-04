@@ -197,6 +197,21 @@ export async function buildZip(blob, entries) {
   return new Blob([...parts, ...cen, end.buffer], { type: 'application/zip' });
 }
 
+// Side files that name the device (AppInfo.xml holds the machine name and OS) for the chosen folders, and the
+// device IDs Client Connector puts in folder and file names (log-<ID>/, *_<ID>.db).
+export function deviceMeta(entries, folders) {
+  const want = new Set(folders);
+  const folderOf = (n) => (n.includes('/') ? n.slice(0, n.lastIndexOf('/')) : '');
+  const appInfo = entries.filter((e) => /(^|\/)AppInfo\.xml$/i.test(e.name) && want.has(folderOf(e.name)) && e.usize < 8 * 1048576 && [0, 8].includes(e.method) && !(e.flags & 1));
+  const ids = new Set();
+  for (const e of entries) {
+    if (!want.has(folderOf(e.name))) continue;
+    const m = /(?:^|\/)log-([0-9a-f]{32,64})\//i.exec(e.name) || /_([0-9a-f]{32,64})\.db$/i.exec(e.name);
+    if (m) ids.add(m[1].toUpperCase());
+  }
+  return { appInfo, deviceIds: [...ids] };
+}
+
 // Batches of at most maxBytes compressed (and maxCount entries) per request.
 export function batches(entries, maxBytes = 48 * 1048576, maxCount = 400) {
   const out = [];

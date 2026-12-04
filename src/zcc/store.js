@@ -4,7 +4,7 @@
 // In-memory datasets. Each dataset is one log bundle (uploaded or read from this machine).
 
 const { randomUUID } = require('node:crypto');
-const { buildTimeline } = require('./parser');
+const { buildTimeline, findUsers } = require('./parser');
 const { analyzeZpa, summarizeApps } = require('./zpa');
 const { triage } = require('./errors');
 const { analyzeZia, summarizeHosts } = require('./zia');
@@ -56,6 +56,7 @@ class Dataset {
     this.filterCache = new Map();
     this.bytes = 0;
     this.used = Date.now();
+    this.devMeta = []; // device name / ID records found in the bundle
   }
 
   addFiles(files) {
@@ -66,7 +67,8 @@ class Dataset {
     this.bytes += add;
     this.used = Date.now();
     for (const f of files) {
-      if (f.error) this.warnings.push(`${f.name}: ${f.error}`);
+      if (f.meta) this.devMeta.push(f.meta);
+      else if (f.error) this.warnings.push(`${f.name}: ${f.error}`);
       else this.pending.push(f);
     }
   }
@@ -86,6 +88,7 @@ class Dataset {
     for (let k = 0; k < lf.length; k += 2) if (!lf[k + 1].zpa && !lf[k + 1].internal) tl.flags[lf[k]] |= FLAG_ZIA;
     delete this.zia.lineFlags;
     this.triage = triage(tl);
+    this.identity = identityOf(this.devMeta, findUsers(tl));
     const files = tl.files;
     this.ready = true;
     this.buildMs = Date.now() - t0;
@@ -126,6 +129,7 @@ class Dataset {
       warnings: this.warnings,
       fileList: this.files,
       range: tl.length ? { from: tl.ts[0], to: tl.ts[tl.length - 1] } : null,
+      identity: this.identity,
       tz: mostCommonTz(tl),
       tsMode: TS_MODE,
       levels,
@@ -217,6 +221,21 @@ function countBy(arr, fn) {
     m[k] = (m[k] || 0) + 1;
   }
   return m;
+}
+
+// The user and device a bundle belongs to, for "simulate as this user on this device".
+function identityOf(meta, users) {
+  const devices = [];
+  for (const m of meta) {
+    let d = m.deviceId ? devices.find((x) => x.deviceId === m.deviceId) : devices.find((x) => !x.deviceId && x.hostname === m.hostname);
+    if (!d) { d = { deviceId: m.deviceId || null, hostname: null, os: null }; devices.push(d); }
+    if (m.hostname) d.hostname = m.hostname;
+    if (m.os) d.os = m.os;
+  }
+  // A bundle can hold several device IDs (older installs keep their own folders); they are usually the same machine.
+  const named = devices.find((d) => d.hostname) || devices[0] || null;
+  const hostname = named && named.hostname ? named.hostname : null;
+  return { user: users.user, users: users.users, hostname, deviceId: named ? named.deviceId : null, devices: devices.slice(0, 6) };
 }
 
 function mostCommonTz(tl) {

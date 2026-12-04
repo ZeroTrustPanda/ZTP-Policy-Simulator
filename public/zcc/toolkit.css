@@ -67,3 +67,6 @@
 dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
 dialog::backdrop { background: rgba(3, 8, 22, .7); }
 :root[data-theme='light'] dialog::backdrop { background: rgba(11, 27, 63, .4); }
+/* One-click Simulate column */
+td.sim-col { width: 1%; white-space: nowrap; text-align: right; }
+.btn.sim.compact { padding: 2px 8px; font-size: 12px; }

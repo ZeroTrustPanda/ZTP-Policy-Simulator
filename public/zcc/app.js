@@ -52,8 +52,23 @@ const state = {
 const API_BASE = '/zcc';
 // Toolkit: when shown inside the toolkit, destinations can be sent to the Policy Simulator.
 const EMBEDDED = window.parent !== window;
-const simBtn = (target, port, protocol = 'tcp') =>
-  EMBEDDED && target ? `<button type="button" class="btn small sim" data-sim="${esc(JSON.stringify({ target, port: port || null, protocol }))}" title="Run this destination through the Policy Simulator">▶ Simulate policy</button>` : '';
+// The user and device the loaded bundle belongs to go along, so the simulator runs as that user on that device.
+const simIdentity = () => {
+  const id = state.summary && state.summary.identity;
+  if (!id) return {};
+  const device = id.hostname || id.deviceId ? { hostname: id.hostname || '', udid: id.deviceId || '' } : null;
+  // Only a Client Connector login (the user's email) identifies the user to Zscaler; a Windows logon name doesn't.
+  const login = (id.users || []).find((u) => u.how === 'Client Connector login');
+  return { user: login ? login.user : '', device };
+};
+const simBtn = (target, port, protocol = 'tcp', compact = false) => {
+  if (!EMBEDDED || !target) return '';
+  const who = simIdentity();
+  const as = [who.user, who.device && who.device.hostname ? 'on ' + who.device.hostname : ''].filter(Boolean).join(' ');
+  return `<button type="button" class="btn small sim${compact ? ' compact' : ''}" data-sim="${esc(JSON.stringify({ target, port: port || null, protocol, ...who }))}" title="Run this destination through the Policy Simulator${as ? ' as ' + esc(as) : ''}">▶ ${compact ? 'Simulate' : 'Simulate policy'}</button>`;
+};
+// One-click Simulate column for host / application tables (only inside the toolkit).
+const simCol = (fn) => (EMBEDDED ? [{ key: '_sim', label: '', cls: 'sim-col', render: (r) => fn(r) }] : []);
 document.addEventListener('click', (ev) => {
   const b = ev.target.closest('[data-sim]');
   if (!b) return;
@@ -74,6 +89,15 @@ async function api(path, opts = {}) {
   }
   if (!res.ok) throw new Error(body?.error || `${res.status} ${res.statusText}`);
   return body;
+}
+// Who and which device the bundle is from (used by "Simulate policy").
+function identityRows(id) {
+  if (!id) return '';
+  const u = id.users && id.users[0];
+  const others = (id.users || []).slice(1).map((x) => x.user);
+  return `<dt>User</dt><dd>${id.user ? `${esc(id.user)} <span class="muted">· ${esc(u ? u.how : '')}${others.length ? ` · also ${esc(others.join(', '))}` : ''}</span>` : '<span class="muted">not found in these logs</span>'}</dd>
+    <dt>Device</dt><dd>${id.hostname ? esc(id.hostname) : '<span class="muted">name not in these logs</span>'}${(id.devices || []).find((d) => d.os) ? ` <span class="muted">· ${esc(id.devices.find((d) => d.os).os)}</span>` : ''}</dd>
+    ${id.deviceId ? `<dt>Device ID</dt><dd class="mono" title="${esc((id.devices || []).map((d) => d.deviceId).filter(Boolean).join(', '))}">${esc(id.deviceId)}${(id.devices || []).length > 1 ? ` <span class="muted">+${id.devices.length - 1} more</span>` : ''}</dd>` : ''}`;
 }
 async function dsApi(path) {
   try {
@@ -460,6 +484,7 @@ const views = {
             <dt>Time range</dt><dd>${s.range ? `${esc(fmtTs(s.range.from, { ms: false }))} → ${esc(fmtTs(s.range.to, { ms: false }))} <span class="muted">(${fmtDur(s.range.to - s.range.from)}, ${esc(VIEWER_TZ)})</span>` : '—'}</dd>
             <dt>Lines</dt><dd>${fmtN(s.entries)} <span class="muted">· ${fmtN(s.levels.ERR)} ERR · ${fmtN(s.levels.WAR)} WAR</span></dd>
             <dt>Tunnel ID</dt><dd class="mono">${esc(z.info.tunnelIds.join(', ') || '—')}</dd>
+            ${identityRows(s.identity)}
             <dt>Parsed in</dt><dd>${fmtN(s.buildMs)} ms</dd>
           </dl>
           <div id="ovFiles" style="margin-top:10px"></div>
@@ -715,6 +740,7 @@ const views = {
         { key: 'setupP50', label: 'Setup p50', num: true, render: (r) => fmtDur(r.setupP50) },
         { key: 'setupP95', label: 'p95', num: true, render: (r) => fmtDur(r.setupP95) },
         { key: 'last', label: 'Last seen', render: (r) => `<span class="mono small">${esc(fmtTs(r.last, { ms: false }))}</span>` },
+        ...simCol((r) => simBtn(r.app, parseInt(String(r.ports[0] || '').split('/').pop(), 10) || null, /^(udp|17)\//i.test(String(r.ports[0] || '')) ? 'udp' : 'tcp', true)),
       ],
       detail: async (r, slot) => {
         const mt = await dsApi(`/zpa/mtunnels?app=${encodeURIComponent(r.app)}&limit=500`);
@@ -861,6 +887,7 @@ const views = {
         { key: 'bytesDown', label: 'Down', num: true, render: (r) => fmtBytes(r.bytesDown) },
         { key: 'bytesUp', label: 'Up', num: true, render: (r) => fmtBytes(r.bytesUp) },
         { key: 'last', label: 'Last seen', render: (r) => `<span class="mono small">${esc(fmtTs(r.last, { ms: false }))}</span>` },
+        ...simCol((r) => simBtn(r.host, r.ports[0] || 443, 'tcp', true)),
       ],
       detail: async (r, slot) => {
         const data = await dsApi(`/zia/flows?host=${encodeURIComponent(r.host)}&limit=500`);
@@ -1402,15 +1429,16 @@ function bundleMode(on) {
 }
 async function openBundle(file) {
   setStatus(`Reading the index of ${file.name} (${fmtBytes(file.size)})…`);
-  let inv;
+  let inv, entries;
   try {
-    inv = B.inventory(await B.readCentralDirectory(file));
+    entries = await B.readCentralDirectory(file);
+    inv = B.inventory(entries);
   } catch (err) {
     return setStatus(err.message, true);
   }
   if (!inv.logs.length) return setStatus('No Client Connector logs found in this zip.', true);
   const lim = await limits();
-  Object.assign(BS, { file, inv, groups: new Set(B.GROUPS.filter((g) => g.on || (g.key === 'upm' && $('#includeUpm').checked)).map((g) => g.key)), folders: new Set(inv.folders.map((f) => f.name)) });
+  Object.assign(BS, { file, inv, entries, groups: new Set(B.GROUPS.filter((g) => g.on || (g.key === 'upm' && $('#includeUpm').checked)).map((g) => g.key)), folders: new Set(inv.folders.map((f) => f.name)) });
   const all = B.select(inv, { groups: [...BS.groups] });
   const allEst = all.reduce((n, l) => n + l.est, 0);
   // Small bundles load whole, as before; big ones open the picker with a range that fits.
@@ -1476,13 +1504,15 @@ function renderBundle() {
 async function loadBundleSelection(sel, label) {
   const src = BS.file;
   const upm = sel.some((l) => l.group === 'upm');
-  const parts = B.batches(sel);
+  // Also send the device's AppInfo.xml (machine name) and its device IDs, so "Simulate" can bring the user and device.
+  const meta = B.deviceMeta(BS.entries || [], [...new Set(sel.map((l) => l.folder))]);
+  const parts = B.batches([...meta.appInfo, ...sel]);
   const total = sel.reduce((n, l) => n + l.csize, 0);
   const prog = $('#bProg');
   let sent = 0;
   $('#bLoad').disabled = true;
   try {
-    const ds = await api('/api/datasets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: label }) });
+    const ds = await api('/api/datasets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: label, hints: { deviceIds: meta.deviceIds } }) });
     prog.hidden = false;
     for (let k = 0; k < parts.length; k++) {
       setStatus(`Sending logs ${k + 1}/${parts.length} (${fmtBytes(sent)} of ${fmtBytes(total)})…`);
