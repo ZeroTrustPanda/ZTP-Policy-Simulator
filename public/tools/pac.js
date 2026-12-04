@@ -22,9 +22,9 @@ const PACUI = (() => {
         <div class="tbar" style="margin-bottom:12px">
           <button class="btn btn-ghost btn-sm" id="pacPick">📂 Open a PAC file…</button>
           <input type="file" id="pacFileIn" accept=".pac,.js,.dat,.txt,application/x-ns-proxy-autoconfig,text/plain" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none" tabindex="-1" aria-hidden="true">
-          <input type="text" id="pacUrl" placeholder="or a PAC URL, e.g. https://pac.zscalerthree.net/acme.com/proxy.pac">
+          <input type="text" id="pacUrl" placeholder="or a PAC URL" title="e.g. https://pac.zscalerthree.net/acme.com/proxy.pac">
           <button class="btn btn-ghost btn-sm" id="pacFetch">⬇ Load URL</button>
-          <select id="pacTenant" class="hidden" style="max-width:360px"></select>
+          <select id="pacTenant" class="hidden" style="max-width:min(360px, 100%)"></select>
         </div>
         <label class="form-label">PAC file <span class="form-hint" id="pacSrc" style="margin-left:6px"></span></label>
         <textarea id="pacEdit" spellcheck="false" style="min-height:220px;font-size:12px;line-height:1.55" placeholder="function FindProxyForURL(url, host) {\n  if (isPlainHostName(host)) return &quot;DIRECT&quot;;\n  return &quot;PROXY \${GATEWAY}:80; PROXY \${SECONDARY_GATEWAY}:80; DIRECT&quot;;\n}"></textarea>
@@ -89,7 +89,7 @@ const PACUI = (() => {
             <div class="grid">
               <div class="span2"><label class="form-label">URLs or hosts</label><textarea id="pacUrls" style="min-height:120px">${esc(store.get('urls') || SAMPLE_URLS)}</textarea></div>
               <div><label class="form-label">Client IP (myIpAddress)</label><input type="text" id="pacMyIp" value="${esc(store.get('myIp') || '10.0.0.10')}"><div class="form-hint">Matters for PACs that branch on the client's network.</div></div>
-              <div><label class="form-label">Date and time</label><input type="text" id="pacNow" placeholder="now (e.g. 2026-11-23 09:30)"><div class="form-hint">For weekdayRange / timeRange.</div></div>
+              <div><label class="form-label">Date and time</label><input type="text" id="pacNow" placeholder="now"><div class="form-hint">e.g. 2026-11-23 09:30 — for weekdayRange / timeRange.</div></div>
               <div class="span2"><label class="form-label">DNS answers <span class="form-hint">(host = IP, one per line; blank IP = doesn't resolve)</span></label><textarea id="pacDns" placeholder="app.example.internal = 10.20.30.40">${esc(store.get('dns') || '')}</textarea>
                 <label style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:13px"><input type="checkbox" id="pacReal" ${store.get('real') === '0' ? '' : 'checked'}> Look up other names with this computer's DNS</label></div>
             </div>
@@ -116,7 +116,7 @@ const PACUI = (() => {
       const n = i + 1, m = h[n];
       return `<div class="ln ${m ? m.cls : ''}" data-ln="${n}"><span class="no">${n}</span><span>${esc(l) || ' '}</span><span class="lt" title="${m && m.title ? esc(m.title) : ''}">${m && m.tag ? esc(m.tag) : ''}</span></div>`;
     }).join('');
-    el('pacLegend').innerHTML = highlight ? '<span style="color:#6ee7b7">■</span> true · <span style="color:var(--text-muted)">■</span> false · <span style="color:#93c5fd">■</span> returned here' : '';
+    el('pacLegend').innerHTML = highlight ? '<span style="color:var(--ink-green)">■</span> true · <span style="color:var(--text-muted)">■</span> false · <span style="color:var(--ink-blue)">■</span> returned here' : '';
   }
   function jump(line) {
     const row = document.querySelector(`#pacCode [data-ln="${line}"]`); if (!row) return;

@@ -19,6 +19,9 @@ The home page opens each tool; the left menu has the simulator's steps and a **T
 Built from [ZCC Log Explorer](https://github.com/alexbnn/zcc-log-explorer) by Alex Bonner, included with permission and themed for the toolkit. Load an exported log bundle (`.zip`, `ZSATunnel_*.log`, rotated `*.log.zip`) or read this computer's Client Connector logs (macOS `/Library/Application Support/Zscaler`, Windows `%ProgramData%\Zscaler`; override with `ZCC_LOG_DIRS`).
 - **Overview, Timeline** (every line, merged and searchable, millions of lines), **ZPA Sessions, App Segments** (with "which segment would this host:port use?"), **Applications** (mTunnels, failure reasons, setup times), **ZIA Tunnel**, **ZIA Web Traffic** (path taken, outcome, bytes) and **Errors** with troubleshooting hints.
 - **▶ Simulate policy** on ZPA applications, segment matches and ZIA web hosts.
+- **Large bundles (any size):** drop the exported `.zip` and the browser reads its index (no upload yet), dates every log from its file name, and opens a picker: **Last 1 hour · 6 hours · 24 hours · 3 days · 7 days · Everything** (counted back from the latest busy period), a from/to range, a per-day activity strip (click a day), log types (Tunnel, Service, Tray, Helper, UPM/ZDX, other) and the device folders in the bundle. It shows how many files and about how much log text you picked, then sends only those, re-packed from the bundle's own compressed bytes. A 1.87 GB real-world export indexes in about 0.1 s; a 24-hour slice (35 files, ~290 MB of text) loads in about 15 s. Small bundles load whole, as before.
+- Limits (environment): `ZCC_MAX_DATASET_MB` (log text per dataset, default 800), `ZCC_MAX_UPLOAD_MB` (one request, default 1024), `ZCC_MAX_DATASETS` per browser (default 4), `ZCC_DATASET_IDLE_MIN` (default 240). Loading this computer's logs reads the newest first and stops at the limit.
+- Datasets belong to the browser that loaded them (HttpOnly cookie): someone else using the same server never sees your logs.
 - Timestamps: ZCC on macOS writes the UTC clock with the local offset label, so times are read as UTC by default (`ZCC_TS_MODE=offset` to trust the label).
 
 ## Packet Capture Analyzer
@@ -60,6 +63,14 @@ Results are split into three tabs: **📋 Result** (the tiles, the network path 
 Below the tiles:
 - **How it gets there** — every Client Connector app profile, one row each, per network type: forwarding action, IPv4 / domain inclusions and exclusions, VPN gateway bypasses, IP-based app bypasses, PAC files (evaluated with FindProxyForURL).
 - **Every module** (own tab) — firewall, DNS, SSL, ATP, URL filtering, file type, sandbox, DLP, ZPA, with all evaluated rules on click.
+
+Full reasons, not just the rule:
+- **Why** — a plain-language explanation under the deciding rule, e.g. *"No Firewall Filtering rule allows web traffic (HTTP/HTTPS), so the Default Firewall Filtering Rule blocks it before URL Filtering is reached…"*, and where the firewall applies.
+- **Firewall scope** — Firewall Filtering applies to Z-Tunnel 2.0 always, to Z-Tunnel 1.0 / PAC traffic only with *Enable Firewall for Z-Tunnel 1.0 and PAC Road Warriors* (read from Advanced Settings), and to location traffic only where the location has *Enable Firewall*. A firewall block lists every path it covers, and the paths it doesn't cover appear under "would change if…" with what decides there instead.
+- **Disabled rules** that would have changed the outcome (*"if rule X were enabled → Allow"*).
+- **Device posture** — every ZPA rule that needs a posture profile lists it with what it requires (*file path C:\EDR\agent.exe exists (Windows)*), even when posture is one of several open conditions.
+- **App profile order** — Client Connector app profiles are matched per platform in rule order; profiles after one that applies to everyone are shown as never applying. An app profile with no forwarding profile uses the Default forwarding profile.
+- **⧉ Copy summary** puts the verdict, the reasons and every "would change if…" on the clipboard as plain text for a ticket or chat.
 
 Smart defaults: port from the URL scheme (hostnames assume HTTPS/443), network service/application inferred from protocol+port (UDP/443 → QUIC), request method GET (CONNECT when not decrypted), file type from the URL path, standard DNS resolver for DNS app rules. Every assumption is stated on the result and can be overridden.
 
@@ -134,6 +145,12 @@ In the change wizard, switch to **🔒 Private application (ZPA)**. It is presel
 - **Preview, save and undo** work the same as for ZIA. ZPA changes take effect when saved (no activation).
 - **Bulk recommendations** now point private addresses that Client Connector bypasses to ZPA.
 - **Not yet run against a live tenant:** the ZPA reads added in 1.5.0 (client forwarding policy, server groups, IdPs, SAML attributes, SCIM groups), ZPA writes (create/update segment, segment group, access rule, reorder) and Cloud App Control matching, and reading the ZPA customer ID from the OneAPI token (Zscaler doesn't document a claim for it, so the manual entry is the fallback). They follow Zscaler's API reference and the SDK conventions and are tested against the in-memory ZPA. Try them on ZTH first.
+
+## Themes
+Light and dark themes in the Zscaler palette (Zscaler blue, navy, sea green, teal, green, orange, burgundy, violet), following your system setting by default. The **🖥 System / ☀ Light / ☾ Dark** button in the header switches every tool, the embedded log explorer included. Text colors meet WCAG AA contrast on their backgrounds.
+
+## Several people, several tenants
+Every connection is its own session with its own API client, token cache, rate limiting and loaded policy, so people can work on different tenants at the same time on one server (covered by `test/multitenant.test.js`). Credentials stay in memory for the session only and are never written to disk.
 
 ## Run
 - Windows: `Zscaler-Troubleshooting-Toolkit.exe` — serves http://127.0.0.1:8787 and opens your browser (`PORT`, `NO_OPEN=1` and `NO_UPDATE_CHECK=1` supported). When a newer version is on GitHub it shows an update prompt with the download for your computer.

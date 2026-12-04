@@ -64,7 +64,8 @@ function appServiceRanges(svc) {
 function profileAppliesTo(p, ctx) {
   const groups = arr(p.groupNames).concat(arr(p.groups).map((g) => g && g.name)).filter(Boolean);
   const users = arr(p.userNames).concat(arr(p.users).map((u) => u && (u.name || u.loginName))).filter(Boolean);
-  const all = String(p.groupAll) === '1' || p.groupAll === true || (!groups.length && !users.length);
+  const devGroups = arr(p.deviceGroups).concat(arr(p.deviceGroupIds)).filter(Boolean);
+  const all = (String(p.groupAll) === '1' || p.groupAll === true || (!groups.length && !users.length)) && !devGroups.length;
   const label = all ? 'all users' : [...groups.map((g) => 'group ' + g), ...users.map((u) => 'user ' + u)].slice(0, 4).join(', ');
   let match = 'unknown';
   if (all) match = 'yes';
@@ -80,6 +81,20 @@ function findFwdProfile(p, fwds) {
   const name = (p.onNetPolicy && p.onNetPolicy.name) || (p.forwardingProfile && p.forwardingProfile.name);
   return fwds.find((f) => (id != null && String(f.id) === String(id)) || (name && f.name === name)) || null;
 }
+// An app profile that names no forwarding profile uses the tenant's Default forwarding profile (id 0).
+function defaultFwdProfile(fwds) {
+  return fwds.find((f) => String(f.id) === '0') || fwds.find((f) => /^default$/i.test(String(f.name || ''))) || null;
+}
+// What carries ZIA traffic on this path: Z-Tunnel 2.0 (packet tunnel), Z-Tunnel 1.0 (web only), Enforce proxy (PAC /
+// explicit proxy), or none. Firewall policy always covers Z-Tunnel 2.0; Z-Tunnel 1.0 and PAC traffic only when
+// "Enable Firewall for Z-Tunnel 1.0 and PAC Road Warriors" is on in ZIA Advanced Settings.
+function tunnelOf(fa) {
+  if (!fa) return 'Z2';
+  const a = Number(fa.actionType);
+  if (a === 0) return 'NONE';
+  if (a === 3) return 'PROXY';
+  return Number(fa.enablePacketTunnel) === 1 || a === 1 && fa.enablePacketTunnel == null ? 'Z2' : 'Z1';
+}
 
 function runPac(text, ctx, opts) {
   try {
@@ -92,12 +107,13 @@ function runPac(text, ctx, opts) {
 // Evaluate one network type for one profile. Returns { outcome, how, detail[] }
 // outcome: 'ZIA' (reaches ZIA), 'BYPASS' (sent direct), 'NOT_CAPTURED' (ZCC doesn't intercept it)
 // Is a PAC result pointing at Zscaler (cloud proxy, ${GATEWAY} macros, or Client Connector's local listener)?
-const ZS_PROXY = /zscaler|zscloud|zscalertwo|zscalerthree|zscalerbeta|zscalergov|zscalerten|zspreview|\$\{?(GATEWAY|SECONDARY_GATEWAY|COUNTRY_GATEWAY)|127\.0\.0\.1|localhost/i;
-function pacVerdict(result) {
+const ZSR = require('./zsranges');
+function pacVerdict(result, pacUrl) {
   const first = String(result || '').split(';')[0].trim();
   if (/^DIRECT/i.test(first)) return { kind: 'DIRECT', first };
   const m = first.match(/^(PROXY|HTTPS|SOCKS5?)\s+(\S+)/i);
-  if (m && !ZS_PROXY.test(m[2])) return { kind: 'OTHER_PROXY', first, proxy: m[2] };
+  const host = m ? m[2].replace(/:(\d+|\$\{[A-Z_]+\})$/, '') : '';
+  if (m && !ZSR.isZscalerProxy(host, pacUrl).zscaler) return { kind: 'OTHER_PROXY', first, proxy: m[2] };
   return { kind: 'ZSCALER', first };
 }
 
@@ -134,14 +150,14 @@ function evalPath(p, fa, ctx, data, pacCache) {
     const pacs = [];
     if (fa && fa.customPac && /FindProxyForURL/.test(fa.customPac)) pacs.push({ name: 'forwarding profile custom PAC', text: fa.customPac });
     const spu = fa && fa.systemProxyData && Number(fa.systemProxyData.enablePAC) === 1 && fa.systemProxyData.pacURL;
-    if (spu && pacCache[spu]) pacs.push({ name: `system PAC ${spu}`, text: pacCache[spu] });
+    if (spu && pacCache[spu]) pacs.push({ name: `system PAC ${spu}`, text: pacCache[spu], url: spu });
     const apu = p.pac_url || (p.policyExtension && p.policyExtension.pacUrl);
-    if (apu && pacCache[apu]) pacs.push({ name: `app profile PAC ${apu}`, text: pacCache[apu] });
+    if (apu && pacCache[apu]) pacs.push({ name: `app profile PAC ${apu}`, text: pacCache[apu], url: apu });
     else if (apu) steps.push(`5. app profile PAC ${apu} could not be fetched`);
     for (const pac of pacs) {
       const r = runPac(pac.text, ctx, { resolve: () => ips[0] || '0.0.0.0', myIp: ctx.sourceIp || '10.0.0.10' });
       if (r.error) { steps.push(`5. ${pac.name}: evaluation error ${r.error}`); continue; }
-      const v = pacVerdict(r.result);
+      const v = pacVerdict(r.result, pac.url);
       if (v.kind === 'DIRECT') return { outcome: 'BYPASS', how: `${pac.name} returns DIRECT`, steps };
       if (v.kind === 'OTHER_PROXY') return { outcome: 'BYPASS', how: `${pac.name} sends it to another proxy (${v.proxy}), not Zscaler`, steps };
       steps.push(`5. ${pac.name} → ${r.result} (Zscaler)`);
@@ -160,7 +176,7 @@ function evalPath(p, fa, ctx, data, pacCache) {
   const sp = list(p, 'sourcePortBasedBypasses');
   if (sp.length) steps.push(`source-port bypasses configured: ${sp.join(', ')} (match on client source port, not evaluated)`);
 
-  const packetTunnel = !fa || Number(fa.enablePacketTunnel) === 1 || action === 1;
+  const packetTunnel = !fa || Number(fa.enablePacketTunnel) === 1 || (action === 1 && fa.enablePacketTunnel == null);
   if (action === 3) {
     if (!isWeb) return { outcome: 'NOT_CAPTURED', how: 'Enforce proxy mode only proxies web traffic; this traffic goes direct', steps };
   } else if (packetTunnel) {
@@ -185,35 +201,45 @@ function evalPath(p, fa, ctx, data, pacCache) {
   } else if (!isWeb) {
     return { outcome: 'NOT_CAPTURED', how: `${ACTION[action] || 'Tunnel 1.0'} only carries web traffic; this traffic goes direct`, steps };
   }
-  return { outcome: 'ZIA', how: fa ? `${ACTION[action] || 'Tunnel'}${packetTunnel && action !== 3 ? ' (Z-Tunnel 2.0)' : ''}` : 'Tunnel (no forwarding profile linked)', steps };
+  return { outcome: 'ZIA', how: fa ? `${ACTION[action] || 'Tunnel'}${action === 3 ? '' : packetTunnel ? ' (Z-Tunnel 2.0)' : ' (Z-Tunnel 1.0)'}` : 'Tunnel (no forwarding profile linked)', steps };
 }
 
 function evaluateProfiles(data, ctx, pacCache = {}) {
   const profiles = arr(data.zccPolicies);
   const fwds = arr(data.zccForwardingProfiles);
   const rows = [];
-  for (const p of profiles) {
+  // App profiles are matched per platform in rule order and the first match wins: once a profile applies to
+  // everyone (or to this user), the ones after it on that platform never apply.
+  const ordered = profiles.slice().sort((a, b) => String(a._platform || '').localeCompare(String(b._platform || '')) || (Number(a.ruleOrder) || 0) - (Number(b.ruleOrder) || 0));
+  const winner = new Map();
+  for (const p of ordered) {
     if (String(p.active) === '0' || p.active === false) continue;
     let applies = profileAppliesTo(p, ctx);
+    const plat = p._platform || '';
+    const w = winner.get(plat);
+    if (w && !(ctx.device && ctx.device.profile)) applies = { all: false, label: `never: "${w.name}" (order ${w.ruleOrder}) comes first and applies to ${w.label}`, match: 'no', shadowedBy: w.name };
+    else if (applies.match === 'yes') winner.set(plat, { name: p.name, ruleOrder: p.ruleOrder, label: applies.label === 'all users' ? 'all users' : 'this user' });
     // A looked-up device says exactly which app profile it runs: only that one applies.
     if (ctx.device && ctx.device.profile) {
       const plat = { 3: 'Windows', 4: 'macOS' }[ctx.device.osType];
       const mine = String(p.name).toLowerCase() === String(ctx.device.profile).toLowerCase() && (!plat || !p._platform || p._platform === plat);
       applies = { all: false, label: mine ? `this device (${ctx.device.hostname || ctx.device.os || 'device'})` : 'other devices', match: mine ? 'yes' : 'no' };
     }
-    const fwd = findFwdProfile(p, fwds);
+    const linked = findFwdProfile(p, fwds);
+    const fwd = linked || defaultFwdProfile(fwds);
     const actions = fwd ? arr(fwd.forwardingProfileActions) : [];
     const nets = actions.length ? actions.map((fa) => ({ net: NET[fa.networkType] || `network ${fa.networkType}`, fa })) : [{ net: 'All networks', fa: null }];
-    const perNet = nets.map(({ net, fa }) => Object.assign({ net, action: fa ? ACTION[fa.actionType] : null }, evalPath(p, fa, ctx, data, pacCache)));
+    const perNet = nets.map(({ net, fa }) => Object.assign({ net, action: fa ? ACTION[fa.actionType] : null, tunnel: tunnelOf(fa) }, evalPath(p, fa, ctx, data, pacCache)));
     // collapse identical outcomes
     const groups = [];
     for (const r of perNet) {
-      const g = groups.find((x) => x.outcome === r.outcome && x.how === r.how);
-      if (g) g.nets.push(r.net); else groups.push({ outcome: r.outcome, how: r.how, steps: r.steps, nets: [r.net] });
+      const tunnel = r.outcome === 'ZIA' ? r.tunnel : undefined;
+      const g = groups.find((x) => x.outcome === r.outcome && x.how === r.how && x.tunnel === tunnel);
+      if (g) g.nets.push(r.net); else groups.push({ outcome: r.outcome, how: r.how, steps: r.steps, nets: [r.net], tunnel });
     }
     rows.push({
       name: p.name, platform: p._platform || '', ruleOrder: p.ruleOrder, appliesTo: applies.label, applies: applies.match,
-      forwardingProfile: fwd ? fwd.name : null, outcomes: groups,
+      forwardingProfile: fwd ? fwd.name + (linked ? '' : ' (default — the app profile names none)') : null, outcomes: groups,
       summary: groups.length === 1 ? groups[0].outcome : 'MIXED',
     });
   }
@@ -221,4 +247,4 @@ function evaluateProfiles(data, ctx, pacCache = {}) {
   return rows;
 }
 
-module.exports = { evaluateProfiles, evalPath, list, NET, ACTION };
+module.exports = { evaluateProfiles, evalPath, list, NET, ACTION, tunnelOf, pacVerdict };

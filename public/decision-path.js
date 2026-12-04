@@ -186,7 +186,7 @@
     const VC = { ALLOW: '#10b981', BLOCK: '#ef4444', CAUTION: '#f59e0b', ISOLATE: '#06b6d4', BYPASS: '#64748b' };
     const zcol = r.mode === 'direct' ? '#334155' : VC[r.zs.verdict] || '#3b82f6';
     const label = (cx, y, t1, t2, t3, col, n = 26) => `<text x="${cx}" y="${y}" text-anchor="middle" class="nt1">${x(cut(t1, n))}</text>${t2 ? `<text x="${cx}" y="${y + 17}" text-anchor="middle" class="nt3"${col ? ` fill="${col}"` : ''}>${x(cut(t2, n + 8))}</text>` : ''}${t3 ? `<text x="${cx}" y="${y + 33}" text-anchor="middle" class="nt3">${x(cut(t3, n + 8))}</text>` : ''}`;
-    const link = (x1, x2, y, col, dashed, txt, faded) => `<line x1="${x1}" y1="${y}" x2="${x2 - 8}" y2="${y}" stroke="${col}" stroke-width="3"${dashed ? ' stroke-dasharray="7 6"' : ''} marker-end="url(#${u}na${faded ? 'f' : ''})"${faded ? ' opacity=".35"' : ''}/>${txt ? `<text x="${(x1 + x2) / 2}" y="${y - 10}" text-anchor="middle" class="nt3">${x(cut(txt, 26))}</text>` : ''}`;
+    const link = (x1, x2, y, col, dashed, txt, faded) => `<line x1="${x1}" y1="${y}" x2="${x2 - 8}" y2="${y}" stroke="${col}" stroke-width="3"${dashed ? ' stroke-dasharray="7 6"' : ''} marker-end="url(#${u}na${faded ? 'f' : ''})"${faded ? ' opacity=".35"' : ''}/>${txt ? `<text x="${(x1 + x2) / 2}" y="${y - 10}" text-anchor="middle" class="nt3">${x(cut(txt, 32))}</text>` : ''}`;
     // 1. source
     out.push(ICON[r.src.kind](100, CY, '#3b82f6'), label(100, CY + 48, r.src.title, r.src.sub, '', null, 24));
     const ZX = 410, ZW = 170, faded = r.blocked;

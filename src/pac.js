@@ -276,7 +276,7 @@ function parseResult(result) {
     const hm = rest.match(/^(\[[^\]]+\]|[^\s:]+)(?::(\d+|\$\{[A-Z_]+\}))?$/);
     if (!hm) return { type, raw, problem: rest ? 'expected host:port' : 'missing host:port' };
     const local = /^(127\.0\.0\.1|localhost|\[::1\])$/i.test(hm[1]);
-    return Object.assign({ type, raw, host: hm[1], port: hm[2] ? (/^\d+$/.test(hm[2]) ? +hm[2] : hm[2]) : null, zscaler: ZS_PROXY.test(hm[1]) || (local && [9000, 9400, 9480, 9443].includes(+hm[2])), local },
+    return Object.assign({ type, raw, host: hm[1], port: hm[2] ? (/^\d+$/.test(hm[2]) ? +hm[2] : hm[2]) : null, zscaler: ZS_PROXY.test(hm[1]) || (local && [9000, 9400, 9480, 9443].includes(+hm[2])) || require('./zsranges').isZscalerIp(hm[1]), local },
       hm[2] ? {} : { problem: 'no port (browsers assume 80 for PROXY, 443 for HTTPS; be explicit)' });
   });
 }

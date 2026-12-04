@@ -1,32 +1,60 @@
 /* Zscaler Policy Troubleshooting Toolkit theme for the embedded ZCC Log Explorer.
    Maps the explorer's design tokens onto the toolkit palette (navy, IBM Plex) in both of its themes. */
-:root:not(#x), :root:not(#x)[data-theme] {
+:root:not(#x), :root:not(#x)[data-theme='dark'] {
   color-scheme: dark;
-  --bg: #0a0e17;
-  --surface: #111827;
-  --surface-2: #1a2236;
-  --border: #2a3654;
-  --border-strong: #3b4a6b;
-  --text: #e8ecf4;
-  --text-2: #b4c0d6;
-  --muted: #8896b3;
-  --accent: #3b82f6;
+  --bg: #0a1633;
+  --surface: #13285a;
+  --surface-2: #0e1d42;
+  --border: #23407a;
+  --border-strong: #31508f;
+  --text: #eaf0fa;
+  --text-2: #b9c6de;
+  --muted: #8396bb;
+  --accent: #236bf5;
   --accent-ink: #ffffff;
-  --accent-soft: #1e3a8a;
-  --series-ok: #3b82f6;
-  --good: #10b981;
-  --warning: #f59e0b;
-  --serious: #f97316;
-  --critical: #ef4444;
-  --off: #475569;
-  --good-ink: #34d399;
-  --warn-ink: #fcd34d;
-  --crit-ink: #fca5a5;
-  --row-hover: #1f2943;
-  --row-sel: #1e3a8a;
+  --accent-soft: #16357a;
+  --series-ok: #4f8cf8;
+  --good: #7aa843;
+  --warning: #ff931e;
+  --serious: #f26b3a;
+  --critical: #e5484d;
+  --off: #4a5f88;
+  --good-ink: #a8d27a;
+  --warn-ink: #ffc27a;
+  --crit-ink: #ff9a9e;
+  --row-hover: #183268;
+  --row-sel: #16357a;
+  --cyan-ink: #5fe0da;
   --mono: 'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace;
   --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --radius: 8px;
+}
+/* Light theme: same Zscaler palette on white (see the toolkit's index.html for the source colors). */
+:root:not(#x)[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f3f6fb;
+  --surface: #ffffff;
+  --surface-2: #eef3fb;
+  --border: #d3dcea;
+  --border-strong: #b8c6dc;
+  --text: #0b1b3f;
+  --text-2: #3e5279;
+  --muted: #5c6c8c;
+  --accent: #1d63e8;
+  --accent-ink: #ffffff;
+  --accent-soft: #e3ecfd;
+  --series-ok: #1d63e8;
+  --good: #4e8a1f;
+  --warning: #e07a00;
+  --serious: #d4552a;
+  --critical: #c8371f;
+  --off: #b8c4d9;
+  --good-ink: #3f6b12;
+  --warn-ink: #8a4b00;
+  --crit-ink: #9e2432;
+  --row-hover: #eef3fb;
+  --row-sel: #e3ecfd;
+  --cyan-ink: #00646f;
 }
 /* The toolkit header already names the tool; keep the dataset picker and Load button. */
 .topbar .brand, #themeBtn { display: none !important; }
@@ -34,7 +62,8 @@
 .tabs { background: var(--bg); }
 .card { border-radius: 12px; }
 .btn.primary { background: var(--accent); border-color: var(--accent); }
-.btn.sim { border-color: #0e7490; color: #67e8f9; background: rgba(6, 182, 212, .08); }
-.btn.sim:hover { background: rgba(6, 182, 212, .18); }
+.btn.sim { border-color: color-mix(in srgb, var(--cyan-ink) 55%, transparent); color: var(--cyan-ink); background: color-mix(in srgb, var(--cyan-ink) 8%, transparent); }
+.btn.sim:hover { background: color-mix(in srgb, var(--cyan-ink) 18%, transparent); }
 dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
-dialog::backdrop { background: rgba(5, 8, 15, .7); }
+dialog::backdrop { background: rgba(3, 8, 22, .7); }
+:root[data-theme='light'] dialog::backdrop { background: rgba(11, 27, 63, .4); }

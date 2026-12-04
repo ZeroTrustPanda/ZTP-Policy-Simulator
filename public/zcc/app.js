@@ -2,6 +2,8 @@
 // Toolkit changes: API under /zcc, toolkit theme, and "Simulate policy" buttons that hand a destination to the Policy Simulator.
 // ZCC Log Explorer frontend. No build step: plain ES modules + the JSON API in server/.
 
+import * as B from './bundle.js';
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) =>
@@ -1005,7 +1007,7 @@ async function renderTimeline(el, params) {
   el.innerHTML = `
     <div class="tl-filters">
       <div class="search">
-        <input type="search" id="tlQ" placeholder="Search messages… (e.g. boston01, BRK_MT, tag_id)" value="${esc(f.q)}" aria-label="Search" />
+        <input type="search" id="tlQ" placeholder="Search messages…" title="Search message text, e.g. a broker name, BRK_MT or a tag_id" value="${esc(f.q)}" aria-label="Search" />
         <button class="chip" id="tlRx" aria-pressed="${f.regex}" title="Treat search as a regular expression">.*</button>
       </div>
       ${ALL_LEVELS.map((l) => `<button class="chip lv-chip" data-l="${l}" aria-pressed="${f.levels.has(l)}"><span class="lv-${l}">${l}</span></button>`).join('')}
@@ -1345,8 +1347,24 @@ function setStatus(msg, error = false) {
   s.classList.toggle('error', error);
 }
 
+let LIMITS = null;
+async function limits() {
+  if (!LIMITS) LIMITS = await api('/api/limits').catch(() => ({ maxUploadBytes: 1024 * 1048576, maxDatasetBytes: 800 * 1048576 }));
+  return LIMITS;
+}
+// fetch() rejects with a bare TypeError when the connection drops; say what that means here.
+function netError(err, what) {
+  if (err instanceof TypeError) return new Error(`The connection to the toolkit server dropped while ${what}. Check that it is still running, then try again with a shorter time range.`);
+  return err;
+}
+
 async function uploadFiles(files) {
   if (!files.length) return;
+  // A single zip (an exported bundle) is opened here: pick a time range, send only those logs.
+  if (files.length === 1 && /\.zip$/i.test(files[0].name) && !/\.log\.zip$/i.test(files[0].name)) return openBundle(files[0]);
+  const lim = await limits();
+  const big = files.find((f) => f.size > lim.maxUploadBytes);
+  if (big) return setStatus(`${big.name} is ${fmtBytes(big.size)}, more than the server accepts in one upload (${fmtBytes(lim.maxUploadBytes)}). Drop the bundle zip on its own to choose a time range.`, true);
   const includeUpm = $('#includeUpm').checked;
   const name = files.length === 1 ? files[0].name : `${files.length} files (${files[0].name}…)`;
   try {
@@ -1367,8 +1385,148 @@ async function uploadFiles(files) {
     toast(`Loaded ${fmtN(summary.entries)} lines from ${summary.fileList.length} file(s)`);
     await refreshDatasets(ds.id);
   } catch (err) {
-    setStatus(err.message, true);
+    setStatus(netError(err, 'uploading').message, true);
   }
+}
+
+// ---------------------------------------------------------------- large bundles
+const BS = { file: null, inv: null, preset: null, from: null, to: null, groups: new Set(), folders: new Set() };
+const naiveToInput = (ms) => (ms == null ? '' : new Date(ms).toISOString().slice(0, 16));
+const inputToNaive = (v) => (v ? Date.parse(v + ':00Z') : null);
+const fmtNaive = (ms) => (ms == null ? '—' : new Date(ms).toISOString().slice(0, 16).replace('T', ' '));
+function bundleMode(on) {
+  $('#bundlePanel').hidden = !on;
+  for (const id of ['#dropZone', '#orRow']) $(id).hidden = on;
+  $('.local-row').hidden = on;
+  $('#includeUpm').closest('label').hidden = on;
+}
+async function openBundle(file) {
+  setStatus(`Reading the index of ${file.name} (${fmtBytes(file.size)})…`);
+  let inv;
+  try {
+    inv = B.inventory(await B.readCentralDirectory(file));
+  } catch (err) {
+    return setStatus(err.message, true);
+  }
+  if (!inv.logs.length) return setStatus('No Client Connector logs found in this zip.', true);
+  const lim = await limits();
+  Object.assign(BS, { file, inv, groups: new Set(B.GROUPS.filter((g) => g.on || (g.key === 'upm' && $('#includeUpm').checked)).map((g) => g.key)), folders: new Set(inv.folders.map((f) => f.name)) });
+  const all = B.select(inv, { groups: [...BS.groups] });
+  const allEst = all.reduce((n, l) => n + l.est, 0);
+  // Small bundles load whole, as before; big ones open the picker with a range that fits.
+  if (allEst <= lim.maxDatasetBytes * 0.6 && file.size <= lim.maxUploadBytes) return loadBundleSelection(all, file.name);
+  setStatus('');
+  setPreset(inv.newest != null ? B.defaultPreset(inv, [...BS.groups], lim.maxDatasetBytes) : 'all');
+  bundleMode(true);
+  renderBundle();
+}
+function setPreset(key) {
+  const p = B.PRESETS.find((x) => x.key === key);
+  BS.preset = key;
+  BS.from = p.ms == null ? null : BS.inv.newest - p.ms;
+  BS.to = p.ms == null ? null : BS.inv.newest;
+}
+function bundleSelection() {
+  return B.select(BS.inv, { from: BS.from, to: BS.to, groups: [...BS.groups], folders: BS.inv.folders.length > 1 ? [...BS.folders] : null });
+}
+function renderBundle() {
+  const { inv, file } = BS;
+  const lim = LIMITS;
+  $('#bName').textContent = file.name;
+  $('#bMeta').textContent = `${fmtBytes(file.size)} · ${fmtN(inv.logs.length)} log files · ${fmtNaive(inv.from)} → ${fmtNaive(inv.to)}${inv.newest ? ` · latest busy period ends ${fmtNaive(inv.newest)}` : ''}`;
+  $('#bPresets').innerHTML = B.PRESETS.map((p) => `<button type="button" class="${BS.preset === p.key ? 'on' : ''}" data-p="${p.key}" title="${p.ms == null ? 'Every log in the bundle' : `The ${p.label} up to ${fmtNaive(inv.newest)}`}" ${p.ms != null && inv.newest == null ? 'disabled' : ''}>${p.label}</button>`).join('');
+  $('#bFrom').value = naiveToInput(BS.from ?? inv.from);
+  $('#bTo').value = naiveToInput(BS.to ?? inv.to);
+  // Activity strip: estimated log volume per day (per week for long bundles); the chosen range is highlighted.
+  const days = B.perDay(inv, [...BS.groups]);
+  const d0 = Math.floor(inv.from / 86400e3), d1 = Math.floor(inv.to / 86400e3);
+  const step = d1 - d0 > 240 ? 7 : 1;
+  const bars = [];
+  for (let d = d0; d <= d1; d += step) {
+    let v = 0;
+    for (let k = 0; k < step; k++) v += days.get(d + k) || 0;
+    bars.push({ d, v });
+  }
+  const max = Math.max(1, ...bars.map((b) => b.v));
+  const lo = BS.from ?? -Infinity, hi = BS.to ?? Infinity;
+  // Shaded band for the chosen range, visible even where there are no logs.
+  const span0 = d0 * 86400e3, span = (d1 - d0 + step) * 86400e3;
+  const bl = Math.max(0, ((BS.from ?? span0) - span0) / span), br = Math.min(1, ((BS.to ?? span0 + span) - span0) / span);
+  const band = br > bl ? `<span class="band" style="left:${(bl * 100).toFixed(2)}%;width:${Math.max(0.6, (br - bl) * 100).toFixed(2)}%"></span>` : '';
+  $('#bStrip').innerHTML = band + bars.map((b) => {
+    const s = b.d * 86400e3, e = (b.d + step) * 86400e3;
+    const inR = e > lo && s <= hi;
+    return `<button type="button" class="bar${inR ? ' in' : ''}${b.v ? '' : ' empty'}" data-d="${b.d}" data-step="${step}" title="${fmtNaive(s).slice(0, 10)}${step > 1 ? ' (week)' : ''} · ~${fmtBytes(b.v)} of logs — click to load ${step > 1 ? 'this week' : 'this day'}"><i style="height:${b.v ? Math.max(8, Math.round(Math.sqrt(b.v / max) * 100)) : 0}%"></i></button>`;
+  }).join('');
+  $('#bAxisFrom').textContent = fmtNaive(inv.from).slice(0, 10);
+  $('#bAxisTo').textContent = fmtNaive(inv.to).slice(0, 10);
+  const count = (key) => inv.logs.filter((l) => l.group === key).length;
+  $('#bGroups').innerHTML = B.GROUPS.filter((g) => count(g.key)).map((g) => `<label class="chip" title="${esc(g.hint)}"><input type="checkbox" data-g="${g.key}" ${BS.groups.has(g.key) ? 'checked' : ''}/> ${esc(g.label)} <span class="muted">${fmtN(count(g.key))}</span></label>`).join('');
+  $('#bFolderRow').hidden = inv.folders.length < 2;
+  $('#bFolders').innerHTML = inv.folders.map((f) => `<label class="chip" title="${esc(f.name || 'top level of the zip')} · ${fmtNaive(f.from)} → ${fmtNaive(f.to)}"><input type="checkbox" data-f="${esc(f.name)}" ${BS.folders.has(f.name) ? 'checked' : ''}/> ${esc(f.name ? (f.name.length > 22 ? f.name.slice(0, 20) + '…' : f.name) : 'top level')} <span class="muted">${fmtN(f.count)} · ${f.to ? fmtNaive(f.to).slice(0, 10) : 'undated'}</span></label>`).join('');
+  const sel = bundleSelection();
+  const est = sel.reduce((n, l) => n + l.est, 0), send = sel.reduce((n, l) => n + l.csize, 0);
+  const tooBig = est > lim.maxDatasetBytes;
+  $('#bSel').innerHTML = sel.length
+    ? `<b>${fmtN(sel.length)}</b> files · about <b>${fmtBytes(est)}</b> of log text · ${fmtBytes(send)} to send${tooBig ? `<div class="warn">More than this server's ${fmtBytes(lim.maxDatasetBytes)} limit for one dataset: choose a shorter range or fewer logs.</div>` : est > lim.maxDatasetBytes * 0.5 ? '<div class="muted">Large: parsing may take a minute.</div>' : ''}`
+    : '<span class="warn">No logs in this range. Pick another range or click a day with activity.</span>';
+  $('#bLoad').disabled = !sel.length || tooBig;
+  $('#bLoad').textContent = sel.length ? `Load ${fmtN(sel.length)} file${sel.length === 1 ? '' : 's'}` : 'Load';
+}
+async function loadBundleSelection(sel, label) {
+  const src = BS.file;
+  const upm = sel.some((l) => l.group === 'upm');
+  const parts = B.batches(sel);
+  const total = sel.reduce((n, l) => n + l.csize, 0);
+  const prog = $('#bProg');
+  let sent = 0;
+  $('#bLoad').disabled = true;
+  try {
+    const ds = await api('/api/datasets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: label }) });
+    prog.hidden = false;
+    for (let k = 0; k < parts.length; k++) {
+      setStatus(`Sending logs ${k + 1}/${parts.length} (${fmtBytes(sent)} of ${fmtBytes(total)})…`);
+      const blob = await B.buildZip(src, parts[k]);
+      await api(`/api/datasets/${ds.id}/files${upm ? '?includeUpm=1' : ''}`, { method: 'POST', headers: { 'x-filename': encodeURIComponent(`${BS.file.name}#${k + 1}.zip`), 'content-type': 'application/zip' }, body: blob })
+        .catch((e) => { throw netError(e, 'sending logs'); });
+      sent += parts[k].reduce((n, l) => n + l.csize, 0);
+      prog.firstElementChild.style.width = `${Math.round((sent / total) * 100)}%`;
+    }
+    setStatus(`Parsing and analyzing ${fmtN(sel.length)} files…`);
+    const summary = await api(`/api/datasets/${ds.id}/finalize`, { method: 'POST' }).catch((e) => { throw netError(e, 'parsing'); });
+    $('#loadDialog').close();
+    bundleMode(false);
+    toast(`Loaded ${fmtN(summary.entries)} lines from ${summary.fileList.length} file(s)`);
+    await refreshDatasets(ds.id);
+  } catch (err) {
+    setStatus(err.message, true);
+  } finally {
+    prog.hidden = true;
+    prog.firstElementChild.style.width = '0';
+    if (!$('#bundlePanel').hidden) renderBundle();
+  }
+}
+function initBundle() {
+  $('#bPresets').onclick = (e) => { const b = e.target.closest('button[data-p]'); if (b) { setPreset(b.dataset.p); renderBundle(); } };
+  const custom = () => { BS.preset = null; BS.from = inputToNaive($('#bFrom').value); BS.to = inputToNaive($('#bTo').value); if (BS.from != null && BS.to != null && BS.from > BS.to) [BS.from, BS.to] = [BS.to, BS.from]; renderBundle(); };
+  $('#bFrom').onchange = custom;
+  $('#bTo').onchange = custom;
+  $('#bStrip').onclick = (e) => {
+    const b = e.target.closest('button[data-d]');
+    if (!b) return;
+    const d = Number(b.dataset.d), step = Number(b.dataset.step);
+    BS.preset = null; BS.from = d * 86400e3; BS.to = (d + step) * 86400e3 - 60000;
+    renderBundle();
+  };
+  $('#bGroups').onchange = (e) => { const g = e.target.dataset.g; if (g) { e.target.checked ? BS.groups.add(g) : BS.groups.delete(g); renderBundle(); } };
+  $('#bFolders').onchange = (e) => { const f = e.target.dataset.f; if (f != null) { e.target.checked ? BS.folders.add(f) : BS.folders.delete(f); renderBundle(); } };
+  $('#bBack').onclick = () => { bundleMode(false); setStatus(''); };
+  $('#bLoad').onclick = () => {
+    const sel = bundleSelection();
+    const range = BS.from == null ? 'all' : `${fmtNaive(BS.from)} → ${fmtNaive(BS.to)}`;
+    loadBundleSelection(sel, `${BS.file.name} · ${range}`);
+  };
+  $('#loadDialog').addEventListener('close', () => bundleMode(false));
 }
 
 async function loadLocal() {
@@ -1384,7 +1542,7 @@ async function loadLocal() {
     toast(`Loaded ${fmtN(summary.entries)} lines from ${summary.fileList.length} file(s)`);
     await refreshDatasets(summary.id);
   } catch (err) {
-    setStatus(err.message, true);
+    setStatus(netError(err, 'reading local logs').message, true);
   } finally {
     $('#localBtn').disabled = false;
   }
@@ -1421,23 +1579,17 @@ function initLoader() {
   });
   $('#localBtn').onclick = loadLocal;
   $('#loadBtn').onclick = openLoadDialog;
+  initBundle();
   api('/api/local')
     .then((r) => ($('#localDirs').textContent = r.dirs.length ? r.dirs.join(', ') : 'No default log folder for this OS; set ZCC_LOG_DIRS'))
     .catch(() => {});
 }
 
 function initTheme() {
-  const saved = store.get('zcc.theme');
-  if (saved) document.documentElement.dataset.theme = saved;
-  $('#themeBtn').onclick = () => {
-    const dark = document.documentElement.dataset.theme
-      ? document.documentElement.dataset.theme === 'dark'
-      : matchMedia('(prefers-color-scheme: dark)').matches;
-    const next = dark ? 'light' : 'dark';
-    document.documentElement.dataset.theme = next;
-    store.set('zcc.theme', next);
-    route(); // redraw charts with new colors
-  };
+  // The toolkit's shared theme (theme.js) sets data-theme; redraw charts when it changes. The explorer's own toggle is
+  // hidden in the toolkit, which has one theme switch for every tool.
+  document.addEventListener('ztp-theme', () => route());
+  $('#themeBtn').onclick = () => window.ZTPTheme && window.ZTPTheme.set(window.ZTPTheme.resolved() === 'dark' ? 'light' : 'dark');
 }
 
 initTheme();

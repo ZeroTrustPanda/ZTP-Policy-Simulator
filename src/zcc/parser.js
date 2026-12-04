@@ -191,7 +191,7 @@ function expandUpload(name, bytes, opts = {}, depth = 0) {
       }
     } catch (err) {
       if (err.status === 413) throw err;
-      out.push({ name, error: `Could not unzip: ${err.message}` });
+      out.push({ name, error: depth > 0 && /not a readable zip/.test(err.message) ? 'incomplete rotated log (Client Connector was probably still compressing it when the bundle was exported); skipped' : `Could not unzip: ${err.message}` });
       return out;
     }
     for (const [inner, data] of Object.entries(files)) {

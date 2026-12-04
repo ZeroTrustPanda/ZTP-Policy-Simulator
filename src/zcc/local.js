@@ -47,22 +47,38 @@ async function readLocalLogs(opts = {}) {
   const paths = [];
   for (const d of dirs) await walk(d, 3, paths);
   const cutoff = opts.sinceDays ? Date.now() - opts.sinceDays * 86400e3 : 0;
+  const budget = opts.maxBytes || Infinity;
   const files = [];
   const skipped = [];
+  // Newest first, so a busy machine (Client Connector rotates its logs every few MB) fills the budget with the most
+  // recent logs instead of failing.
+  const cands = [];
   for (const p of paths) {
     const base = path.basename(p);
-    const logName = base.replace(/\.zip$/i, '');
-    if (!isLogFileName(logName, opts)) continue;
+    if (!isLogFileName(base.replace(/\.zip$/i, ''), opts)) continue;
     try {
       const st = await fs.stat(p);
-      if (st.size === 0) continue;
-      if (cutoff && st.mtimeMs < cutoff) continue;
-      const bytes = new Uint8Array(await fs.readFile(p));
-      files.push(...expandUpload(base, bytes, opts));
+      if (st.size === 0 || (cutoff && st.mtimeMs < cutoff)) continue;
+      cands.push({ p, base, mtime: st.mtimeMs });
     } catch (err) {
       skipped.push(`${p}: ${err.code || err.message}`);
     }
   }
+  cands.sort((a, b) => b.mtime - a.mtime);
+  let total = 0, older = 0;
+  for (const c of cands) {
+    if (total >= budget) { older++; continue; }
+    try {
+      const out = expandUpload(c.base, new Uint8Array(await fs.readFile(c.p)), opts);
+      const size = out.reduce((n, f) => n + (f.text ? f.text.length : 0), 0);
+      if (total + size > budget) { older++; continue; }
+      total += size;
+      files.push(...out);
+    } catch (err) {
+      skipped.push(`${c.p}: ${err.code || err.message}`);
+    }
+  }
+  if (older) skipped.push(`${older} older log file(s): over the ${Math.round(budget / 1048576)} MB limit. Choose a shorter range to see them.`);
   return { dirs, files, skipped };
 }
 

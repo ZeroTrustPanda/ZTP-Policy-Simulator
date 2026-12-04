@@ -319,7 +319,7 @@ function rationalize(ctx, snap) {
 
 function expandServices(rule, snap) {
   const all = [];
-  const byId = (id) => arr(snap.networkServices).find((x) => String(x.id) === String(id));
+  const byId = (id) => (id == null ? null : arr(snap.networkServices).find((x) => String(x.id) === String(id)));
   for (const s of arr(rule.nwServices)) all.push(byId(s.id) || s);
   for (const g of arr(rule.nwServiceGroups)) {
     const full = arr(snap.networkServiceGroups).find((x) => String(x.id) === String(g.id));
@@ -530,8 +530,14 @@ function runModule(module, rules, buildCrits, { blockRe, allowRe, defaultVerdict
   if (changers.length || viaDefault) confidence = 'conditional';
   const sameOutcome = preempt.filter((e) => verdictOf(e.action) === verdict);
   const mm = multiMatch(evaluated, deciding, (e) => verdictOf(e.action));
+  // Disabled rules that would match ahead of the deciding rule and change the outcome ("would allow this, but is
+  // disabled") — the usual reason a rule an admin expects to apply doesn't.
+  const dOrder = deciding && !deciding._default ? sortRules(rules, ranked).indexOf(rules.find((r) => r.id === deciding.id && r.name === deciding.name)) : Infinity;
+  const disabledWould = sortRules(rules, ranked).filter((r, i) => lc(r.state) === 'disabled' && i < dOrder && !isDefaultRule(r))
+    .map((r) => evalRule(r, withGuard(r, buildCrits))).filter((e) => e.status !== 'nomatch' && verdictOf(e.action) !== verdict).slice(0, 3)
+    .map((e) => ({ name: e.name, order: e.order, action: e.action, status: e.status }));
   return {
-    alsoMatched: mm.list, alsoMatchedCatchAll: mm.catchAll,
+    alsoMatched: mm.list, alsoMatchedCatchAll: mm.catchAll, disabledWould,
     rankOrdered: ranked, rankEffects: ranked ? rankEffects(evaluated, deciding) : [],
     module, verdict, confidence,
     decidingRule: deciding, couldOverride: changers, sameOutcomeEarlier: sameOutcome,
@@ -554,8 +560,56 @@ function mFirewall(snap, ctx) {
     critSourceIp(r, ctx, snap), critDest(r, ctx, snap), critServices(r, ctx, snap), critApps(r, ctx, snap), AS.critAppServices(r, ctx, snap), critIdentity(r, ctx), critLocation(r, ctx), critTimeWindows(r),
     W.critWorkload(r, ctx), critCloudApps(r, ctx), ...critUnmodelled(r, ['sourceCountries', 'cloudApplications']),
   ].filter(Boolean), { ranked: rankOn(snap), blockRe: /^BLOCK/, allowRe: /^(ALLOW|EVAL_NWAPP)$/, defaultReason: 'no matching rule (default firewall rule applies)' });
-  if (web) res.note = 'Ports 80/443 normally pass through the web proxy path (URL filtering etc.); firewall rules apply to all-port traffic from ZCC/GRE/IPsec depending on "Enable Firewall" and location settings.';
+  res.web = web;
+  if (web && res.verdict === 'BLOCK' && res.decidingRule && res.decidingRule._default) {
+    res.webBlockedByDefault = true;
+    res.note = 'No Firewall Filtering rule allows web traffic (HTTP/HTTPS), so the Default Firewall Filtering Rule blocks it before URL Filtering is reached. '
+      + 'Zscaler\'s recommended policy puts an Allow rule for the HTTP, HTTPS and DNS network services at order 1 ("Recommended Firewall Rule") so the web proxy and DNS Control can evaluate this traffic.';
+  }
   return res;
+}
+
+// Where Firewall Filtering applies (ZIA): Z-Tunnel 2.0 always; Z-Tunnel 1.0, Enforce proxy and PAC ("Road Warrior")
+// traffic only with "Enable Firewall for Z-Tunnel 1.0 and PAC Road Warriors" (Advanced Settings); location traffic
+// (GRE / IPsec / connectors) only when the location has "Enable Firewall".
+// Returns { applies: 'yes' | 'no' | 'depends', paths: [{ label, applies: true | false | null, why, kind }] }
+const RW_SETTING = '"Enable Firewall for Z-Tunnel 1.0 and PAC Road Warriors"';
+function firewallScope(data, ctx, fwd) {
+  const adv = data.advancedSettings || {};
+  const rw = typeof adv.zscalerClientConnector1AndPacRoadWarriorInFirewall === 'boolean' ? adv.zscalerClientConnector1AndPacRoadWarriorInFirewall : null;
+  const rwWhy = rw === true ? `${RW_SETTING} is on` : rw === false ? `${RW_SETTING} is off` : `only if ${RW_SETTING} is on (Advanced Settings; reload policies to read it)`;
+  // Locations that can carry traffic (IP addresses, VPN credentials, ports, or a connector location).
+  const locs = arr(data.locations).filter((l) => arr(l.ipAddresses).length || arr(l.vpnCredentials).length || arr(l.ports).length || l.ecLocation);
+  const fin = (paths) => {
+    const v = paths.map((x) => x.applies);
+    return { applies: v.length && v.every((x) => x === true) ? 'yes' : v.length && v.every((x) => x === false) ? 'no' : 'depends', paths, rw };
+  };
+  if (ctx.location && !/^road ?warriors?$/i.test(ctx.location)) {
+    const l = arr(data.locations).find((x) => lc(x.name) === lc(ctx.location));
+    if (l && typeof l.ofwEnabled === 'boolean') return fin([{ label: `Location ${l.name}`, applies: l.ofwEnabled, why: `"Enable Firewall" is ${l.ofwEnabled ? 'on' : 'off'} for location ${l.name}`, kind: 'location' }]);
+    return fin([{ label: `Location ${ctx.location}`, applies: null, why: `only if "Enable Firewall" is on for location ${ctx.location}`, kind: 'location' }]);
+  }
+  if (ctx.source === 'workload') return fin([{ label: 'Connector location', applies: null, why: 'only if "Enable Firewall" is on for the connector\'s location', kind: 'location' }]);
+  const paths = [];
+  const TUN = { Z2: 'Z-Tunnel 2.0', Z1: 'Z-Tunnel 1.0', PROXY: 'Enforce proxy' };
+  for (const p of (fwd && fwd.profiles) || []) {
+    if (p.applies === 'no') continue;
+    const zia = (p.outcomes || []).filter((o) => o.outcome === 'ZIA');
+    const cls = [zia.filter((o) => (o.tunnel || 'Z2') === 'Z2'), zia.filter((o) => (o.tunnel || 'Z2') !== 'Z2')];
+    const both = cls[0].length && cls[1].length;
+    cls.forEach((os, i) => {
+      if (!os.length) return;
+      const nets = both ? [...new Set(os.flatMap((o) => o.nets || []))].filter((n) => n !== 'All networks') : [];
+      const tuns = [...new Set(os.map((o) => TUN[o.tunnel || 'Z2']))].join(' / ');
+      paths.push({ label: `${p.platform ? p.platform + ' · ' : ''}${p.name} (${tuns}${nets.length ? ' on ' + nets.join(', ') : ''})`, applies: i === 0 ? true : rw, why: i === 0 ? 'the firewall always applies to Z-Tunnel 2.0' : rwWhy, kind: 'zcc', tunnel: i === 0 ? 'Z2' : 'Z1' });
+    });
+  }
+  if (ctx.device) return fin(paths);
+  for (const l of locs) paths.push({ label: `Location ${l.name}`, applies: typeof l.ofwEnabled === 'boolean' ? l.ofwEnabled : null, why: `"Enable Firewall" is ${l.ofwEnabled ? 'on' : 'off'} for that location`, kind: 'location' });
+  // PAC / explicit proxy users without Client Connector: shown once the setting is known, or when Client Connector
+  // itself has Z-Tunnel 1.0 / proxy paths (then the setting matters anyway).
+  if (ctx.isWeb !== false && (rw !== null || paths.some((x) => x.kind === 'zcc' && x.tunnel !== 'Z2'))) paths.push({ label: 'PAC file or explicit proxy without Client Connector', applies: rw, why: rwWhy, kind: 'pac' });
+  return fin(paths);
 }
 
 // DNS: category of the IP the name resolves to. The simulator has the destination's category, used as the stand-in.
@@ -875,8 +929,8 @@ function zpaEvalRules(rules, z, snap = {}, ctx = {}) {
         if (t === 'SAML' || t === 'SCIM') {
           const attr = t === 'SAML' ? arr(snap.zpaSamlAttributes).find((a) => String(a.id) === String(o.lhs)) || {} : {};
           const scimName = t === 'SCIM' ? (ctx.zpaScimAttrs || {})[String(o.lhs)] : null;
-          const key = String(scimName || attr.samlName || attr.name || '');
-          const label = `${t} attribute ${scimName || attr.name || o.lhs} = ${vals.join(', ')}`;
+          const key = String(scimName || attr.samlName || attr.name || (t === 'SCIM' && o.name) || '');
+          const label = `${t} attribute ${scimName || attr.name || (o.name && !/^\d+$/.test(o.name) ? o.name : '') || o.lhs} = ${vals.join(', ')}`;
           const emailAttr = /mail|upn|nameid|login|username/i.test(key) || (!key && vals.length && vals.every((v) => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(v)));
           if (emailAttr && emails.size) return { s: vals.some((v) => emails.has(lc(v))) ? 'match' : 'nomatch', d: label };
           if (/group|memberof/i.test(key) && idKnown) return { s: vals.some((v) => userGroups.has(lc(v))) ? 'match' : 'nomatch', d: label };
@@ -885,7 +939,8 @@ function zpaEvalRules(rules, z, snap = {}, ctx = {}) {
         }
         if (t === 'POSTURE') {
           const pp = arr(snap.zpaPostureProfiles).find((x) => String(x.postureUdid || x.id) === String(o.lhs));
-          return { s: 'unknown', d: `device posture "${(pp && pp.name) || o.lhs}" ${lc(vals[0]) === 'false' ? 'fails' : 'passes'}`, posture: lc(vals[0]) !== 'false', postureInfo: { name: (pp && pp.name) || o.lhs, requirement: postureRequirement(pp) } };
+          const req = postureRequirement(pp);
+          return { s: 'unknown', d: `device posture "${(pp && pp.name) || o.lhs}" ${lc(vals[0]) === 'false' ? 'fails' : 'passes'}${req ? ` (needs ${req})` : ''}`, posture: lc(vals[0]) !== 'false', postureInfo: { name: (pp && pp.name) || o.lhs, requirement: req, found: !!pp } };
         }
         if (t === 'TRUSTED_NETWORK') {
           const tn = arr(snap.zpaTrustedNetworks).find((x) => String(x.networkId || x.id) === String(o.lhs));
@@ -921,7 +976,9 @@ function zpaEvalRules(rules, z, snap = {}, ctx = {}) {
         if (c.negated === true || lc(c.negated) === 'true') postureNeed = !postureNeed;
       }
       const postureInfo = results.map((x) => x.postureInfo).filter(Boolean);
-      crits.push({ matched: status === 'match' ? results.filter((x) => x.s === 'match').map((x) => x.d) : undefined, postureNeed, postureInfo: postureInfo.length ? postureInfo : undefined, field: types || 'condition', status, kind: /CONNECTOR_GROUP/.test(types) || (ctx.source === 'workload' && /CLIENT_TYPE/.test(types)) ? 'workload' : /SCIM|SAML|IDP|USER/.test(types) ? 'identity' : /POSTURE|TRUSTED_NETWORK|PLATFORM|COUNTRY|RISK|CHROME/.test(types) ? 'device' : 'other', scope: types, detail });
+      const open = results.filter((x) => x.s === 'unknown').map((x) => x.d);
+      const scopeText = open.length ? `${c.negated === true || lc(c.negated) === 'true' ? 'NOT ' : ''}${open.join(c.operator === 'AND' ? ' and ' : ' or ')}` : types;
+      crits.push({ matched: status === 'match' ? results.filter((x) => x.s === 'match').map((x) => x.d) : undefined, postureNeed, postureInfo: postureInfo.length ? postureInfo : undefined, field: types || 'condition', status, kind: /CONNECTOR_GROUP/.test(types) || (ctx.source === 'workload' && /CLIENT_TYPE/.test(types)) ? 'workload' : /SCIM|SAML|IDP|USER/.test(types) ? 'identity' : /POSTURE|TRUSTED_NETWORK|PLATFORM|COUNTRY|RISK|CHROME/.test(types) ? 'device' : 'other', scope: scopeText.length > 220 ? scopeText.slice(0, 217) + '…' : scopeText, detail });
     }
     const e = evalRule(r, crits);
     e.action = r.action;
@@ -1013,7 +1070,7 @@ function mZpa(snap, ctx) {
     if (ok && bad && (ok.rule || bad.rule)) {
       const act = (d) => (d.rule ? (/DENY/.test(d.rule.action || '') ? 'BLOCK' : 'ALLOW') : 'BLOCK');
       const say = (d) => (d.rule ? `${act(d) === 'BLOCK' ? 'blocked' : 'allowed'} by "${d.rule.name}"` : 'blocked by ZPA default deny');
-      const postures = [...new Set(evaluated.filter((e) => e.status === 'unknown').flatMap((e) => e.criteria.filter((c) => c.postureNeed !== undefined).map((c) => c.detail.replace(/ (passes|fails)( —.*)?$/, ''))))];
+      const postures = [...new Set(evaluated.filter((e) => e.status === 'unknown').flatMap((e) => e.criteria.filter((c) => c.postureNeed !== undefined).map((c) => c.detail.replace(/ (passes|fails)\b.*$/, ''))))];
       out.decidingRule = ok.rule; out.verdict = act(ok); out.confidence = 'conditional';
       out.reason = `With ${postures.join(' and ') || 'device posture'} passing: ${say(ok)}. If it fails: ${say(bad)}.`;
       const seen = new Map();
@@ -1031,6 +1088,17 @@ function mZpa(snap, ctx) {
   out.stages.push({ step: 'Access policy', status: idx >= 0 ? 'match' : 'nomatch', detail: out.reason });
   if (out.couldOverride.length || (out.fwdCouldOverride || []).length || out.onNet) out.confidence = 'conditional';
   return out;
+}
+
+// Every device posture check that decides or could change the ZPA outcome, with what the profile requires.
+function zpaPostureNeeds(z) {
+  const rules = [z.decidingRule, ...(z.couldOverride || [])].filter(Boolean);
+  const out = [];
+  for (const e of rules) for (const c of e.criteria || []) for (const pi of c.postureInfo || []) {
+    out.push({ rule: e.name, order: e.order, action: /DENY/.test(e.action || '') ? 'BLOCK' : 'ALLOW', deciding: e === z.decidingRule, need: c.postureNeed === undefined ? null : c.postureNeed,
+      name: pi.name, requirement: pi.requirement, found: pi.found, alsoNeeds: (e.criteria || []).filter((x) => x.status === 'unknown' && x !== c && !(x.postureInfo || []).length).map((x) => x.scope).slice(0, 3) });
+  }
+  return out.slice(0, 12);
 }
 
 // Cloud App Control: rules per application type; the destination's cloud app comes from Zscaler's URL lookup.
@@ -1277,6 +1345,7 @@ function simulate(snap, ctx, manual = {}) {
   // Order: ZPA first, then Client Connector / PAC forwarding, then ZIA (SSL inspection as a modifier, ATP, Firewall,
   // DNS, URL Filtering, Cloud App Control, Sandbox, File Type Control, DLP).
   let zpa = mZpa(data, c2);
+  if (zpa) zpa.postureNeeds = zpaPostureNeeds(zpa);
   if (workload && zpa && zpa.verdict !== 'N/A') {
     if (fwd.verdict !== 'VIA_ZPA') zpa = (zpa.matchedSegments || []).length ? Object.assign({}, zpa, { verdict: 'N/A', decidingRule: null, couldOverride: [], deviceConditional: undefined, onNet: undefined, fwdCouldOverride: [], note: undefined,
       reason: `The destination is ZPA segment "${zpa.matchedSegments[0].name}", but the connector forwarding rule ${fwd.decidingRule ? `"${fwd.decidingRule.name}" ` : ''}${fwd.forward.text}, so ZPA policy doesn't apply` }) : null;
@@ -1305,7 +1374,12 @@ function simulate(snap, ctx, manual = {}) {
     fwd,
     ssl,
     webMod('Advanced Threat Protection', mAtp),
-    mFirewall(data, c2),
+    (() => {
+      const f = mFirewall(data, c2);
+      f.scope = firewallScope(data, c2, fwd);
+      if (f.scope.applies === 'no') return Object.assign(naNoDest('Firewall', `Not applied: ${f.scope.paths.map((x) => x.why).join('; ')}`), { scope: f.scope, wouldBe: { verdict: f.verdict, rule: f.decidingRule && f.decidingRule.name } });
+      return f;
+    })(),
     hasHost ? mDns(data, c2) : naNoDest('DNS Control', c2.target ? 'Not applicable: destination is an IP address (no DNS lookup)' : 'Not evaluated: no destination host entered'),
     cac,
     url,
@@ -1464,12 +1538,37 @@ function summarize(modules, ctx = {}) {
     primary = Object.assign({}, zia, { tags });
     if (fw && fw.connector) addConds(fw);
     for (const b of fwdB) alsoBasedOn.push({ kind: 'zcc', condition: b.where, action: 'BYPASS', module: 'Client Connector forwarding', rule: null, detail: b.how + (b.captured ? '' : ' (not captured by ZCC)') });
+    // The firewall blocks, but not every path that reaches ZIA is firewalled: say what happens on the others.
+    const fwm = by.Firewall;
+    if (fwm && fwm.scope && primary.module === 'Firewall' && primary.action === 'BLOCK' && fwm.scope.applies === 'depends') {
+      const off = { module: 'Firewall', verdict: 'N/A', confidence: 'definite', decidingRule: null, couldOverride: [], rules: [], considered: 0, reason: 'Not applied on this path' };
+      const alt = summarize(modules.map((m) => (m === fwm ? off : m)), Object.assign({}, ctx, { methodAssumed: false }));
+      const a = alt.primary || { action: 'ALLOW', module: 'ZIA' };
+      const groups = new Map();
+      for (const pth of fwm.scope.paths.filter((x) => x.applies !== true)) {
+        const k = `${pth.applies}|${pth.why}`;
+        if (!groups.has(k)) groups.set(k, { applies: pth.applies, why: pth.why, labels: [] });
+        groups.get(k).labels.push(pth.label);
+      }
+      for (const g of groups.values()) {
+        const labels = g.labels.length > 4 ? [...g.labels.slice(0, 4), `+${g.labels.length - 4} more`] : g.labels;
+        alsoBasedOn.push({ kind: 'path', condition: `${labels.join('; ')} — ${g.applies === false ? g.why + ', so the firewall doesn\'t apply' : 'the firewall applies ' + g.why}`, action: a.action, module: a.module, rule: a.rule, order: a.order,
+          detail: g.applies === false ? `${a.module} decides instead` : `If it doesn't apply, ${a.module} decides` });
+      }
+    }
+    if (fwm && fwm.scope && primary.module === 'Firewall' && primary.action === 'BLOCK') {
+      const on = fwm.scope.paths.filter((x) => x.applies === true).map((x) => x.label);
+      if (on.length) lines.push(`The firewall applies to: ${on.slice(0, 6).join('; ')}${on.length > 6 ? ` and ${on.length - 6} more` : ''}.`);
+    }
   }
+  // Rules that would change the outcome but are disabled.
+  { const dm = modules.find((m) => m && m.module === primary.module);
+    for (const d of (dm && dm.disabledWould) || []) alsoBasedOn.push({ kind: 'disabled', condition: `If rule "${d.name}" were enabled (it is disabled)${d.status === 'unknown' ? ' and its other conditions fit' : ''}`, action: ACT_RE(d.action), module: dm.module, rule: d.name, order: d.order }); }
   primary.tags = primary.tags || tags;
 
   // de-duplicate, keep order: identity, location, other, zcc, content, input
   const seen = new Set();
-  const order = { zia: -1, identity: 0, workload: 0, location: 1, other: 2, zpa: 3, zcc: 3, content: 4, input: 5 };
+  const order = { zia: -1, identity: 0, workload: 0, location: 1, path: 1, other: 2, disabled: 2, zpa: 3, zcc: 3, content: 4, input: 5 };
   const conds = alsoBasedOn.filter((c) => { const k = c.kind + c.condition + c.action + c.rule; if (seen.has(k)) return false; seen.add(k); return true; })
     .sort((a, b) => (order[a.kind] - order[b.kind]));
 

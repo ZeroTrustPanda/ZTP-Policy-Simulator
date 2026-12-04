@@ -196,8 +196,10 @@ const ENDPOINTS = [
   { key: 'networkApplicationGroups', group: 'zia', label: 'Network application groups', path: `${ZIA}/networkApplicationGroups` },
   { key: 'ipDestinationGroups', group: 'zia', label: 'IP destination groups', path: `${ZIA}/ipDestinationGroups` },
   { key: 'ipSourceGroups', group: 'zia', label: 'IP source groups', path: `${ZIA}/ipSourceGroups` },
-  { key: 'advancedSettings', group: 'zia', label: 'Advanced settings (admin ranking)', path: `${ZIA}/advancedSettings`,
-    slim: null, pick: (d) => ({ enableAdminRankAccess: !!(d && d.enableAdminRankAccess) }) },
+  { key: 'advancedSettings', group: 'zia', label: 'Advanced settings (admin ranking, firewall scope)', path: `${ZIA}/advancedSettings`,
+    slim: null, pick: (d) => ({ enableAdminRankAccess: !!(d && d.enableAdminRankAccess),
+      // Firewall policy for Z-Tunnel 1.0 / PAC ("Road Warrior") traffic; null when the API doesn't return it
+      zscalerClientConnector1AndPacRoadWarriorInFirewall: d && typeof d.zscalerClientConnector1AndPacRoadWarriorInFirewall === 'boolean' ? d.zscalerClientConnector1AndPacRoadWarriorInFirewall : null }) },
   { key: 'locations', group: 'zia', label: 'Locations', path: `${ZIA}/locations`, query: { pageSize: '1000' } },
   { key: 'workloadGroups', group: 'zia', label: 'Workload groups', path: `${ZIA}/workloadGroups`, optional: true },
   // Cloud & Branch Connector (ZTW): traffic forwarding rules and the objects they reference

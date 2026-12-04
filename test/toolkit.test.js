@@ -13,8 +13,19 @@ test.after(() => { app.server.close(); require('../src/pac').stopWorker(); });
 test('toolkit: ZCC Log Explorer API is mounted at /zcc and its UI is served', async () => {
   await ready;
   const j = (r) => r.json();
-  const ds = await fetch(base() + '/zcc/api/datasets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'bundle.zip' }) }).then(j);
+  // Datasets belong to the browser that loaded them (HttpOnly workspace cookie).
+  const r0 = await globalThis.fetch(base() + '/zcc/api/datasets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'bundle.zip' }) });
+  const cookie = (r0.headers.get('set-cookie') || '').split(';')[0];
+  assert.match(cookie, /^ztp_ws=[0-9a-f]{32}$/);
+  assert.match(r0.headers.get('set-cookie'), /HttpOnly/);
+  const ds = await r0.json();
   assert.match(ds.id, /^[0-9a-f]{8}$/);
+  const realFetch = globalThis.fetch;
+  const fetchAs = (c) => (u, o = {}) => realFetch(u, Object.assign({}, o, { headers: Object.assign({}, o.headers, c ? { cookie: c } : {}) }));
+  const other = fetchAs('ztp_ws=' + 'f'.repeat(32));
+  assert.equal((await other(base() + '/zcc/api/datasets').then(j)).length, 0, 'another browser sees no datasets');
+  assert.equal((await other(`${base()}/zcc/api/datasets/${ds.id}/finalize`, { method: 'POST' })).status, 404);
+  const fetch = fetchAs(cookie); // the rest of this test is the same browser
   const H = (t, l, m) => `2026-10-14 ${t}(-0400)[100:200] ${l} ${m}`;
   const log = [H('10:00:00.000001', 'INF', 'Changing ZIA state from: CONNECTING to TUNNEL_FORWARDING'), H('10:00:01.000001', 'ERR', 'something failed')].join('\n');
   const bundle = P.zip([{ name: 'logs/ZSATunnel_2026-10-14-14-00-00.000000.log', data: Buffer.from(log) }]);

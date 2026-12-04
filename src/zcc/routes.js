@@ -4,11 +4,13 @@
 // The JSON API (routes below) is the original one; only the HTTP server around it changed.
 
 const { expandUpload } = require('./parser');
-const { createDataset, deleteDataset, getDataset, listDatasets } = require('./store');
+const crypto = require('node:crypto');
+const { createDataset, deleteDataset, getDataset, listDatasets, MAX_DATASET_BYTES } = require('./store');
 const { readLocalLogs, localLogDirs } = require('./local');
 const { matchSegment } = require('./zpa');
 
-const MAX_UPLOAD = 1024 * 1024 * 1024;
+// One request body. Large bundles are opened in the browser, which sends only the logs in the chosen time range.
+const MAX_UPLOAD = (Number(process.env.ZCC_MAX_UPLOAD_MB) || 1024) * 1048576;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -24,6 +26,8 @@ function send(res, status, body) {
 }
 
 async function readBody(req, limit = MAX_UPLOAD) {
+  const declared = Number(req.headers['content-length']);
+  if (declared > limit) throw new HttpError(413, `Upload too large (${Math.round(declared / 1048576)} MB; the limit is ${Math.round(limit / 1048576)} MB)`);
   const chunks = [];
   let size = 0;
   for await (const c of req) {
@@ -45,8 +49,8 @@ async function readJson(req) {
   }
 }
 
-function need(id) {
-  const d = getDataset(id);
+function need(id, owner) {
+  const d = getDataset(id, owner);
   if (!d) throw new HttpError(404, 'Dataset not found');
   if (!d.ready) throw new HttpError(409, 'Dataset not finalized');
   return d;
@@ -91,14 +95,15 @@ function entryOut(tl, i, full = false) {
 
 // Route table: [method, regex, handler(match, req, url, res)]
 const routes = [
-  ['GET', /^\/api\/datasets$/, () => listDatasets()],
+  ['GET', /^\/api\/datasets$/, (_m, req) => listDatasets(req.owner)],
+  ['GET', /^\/api\/limits$/, () => ({ maxUploadBytes: MAX_UPLOAD, maxDatasetBytes: MAX_DATASET_BYTES })],
   ['GET', /^\/api\/local$/, () => ({ dirs: localLogDirs() })],
   [
     'POST',
     /^\/api\/datasets$/,
     async (_m, req) => {
       const body = await readJson(req);
-      const d = createDataset(String(body.name || 'Upload').slice(0, 200), 'upload');
+      const d = createDataset(String(body.name || 'Upload').slice(0, 200), 'upload', req.owner);
       return d.meta();
     },
   ],
@@ -107,9 +112,9 @@ const routes = [
     /^\/api\/datasets\/local$/,
     async (_m, req) => {
       const body = await readJson(req);
-      const { dirs, files, skipped } = await readLocalLogs({ includeUpm: !!body.includeUpm, sinceDays: Number(body.sinceDays) || 0 });
+      const { dirs, files, skipped } = await readLocalLogs({ includeUpm: !!body.includeUpm, sinceDays: Number(body.sinceDays) || 0, maxBytes: Math.floor(MAX_DATASET_BYTES * 0.95) });
       if (!files.length) throw new HttpError(404, `No ZCC logs found in ${dirs.join(', ') || '(no known directories for this OS)'}. Set ZCC_LOG_DIRS to point at your log folder.`);
-      const d = createDataset(`This machine (${new Date().toLocaleString()})`, 'local');
+      const d = createDataset(`This machine (${new Date().toLocaleString()})`, 'local', req.owner);
       d.addFiles(files);
       for (const s of skipped) d.warnings.push(`Skipped ${s}`);
       d.finalize();
@@ -120,7 +125,7 @@ const routes = [
     'POST',
     /^\/api\/datasets\/([\w-]+)\/files$/,
     async (m, req, url) => {
-      const d = getDataset(m[1]);
+      const d = getDataset(m[1], req.owner);
       if (!d) throw new HttpError(404, 'Dataset not found');
       if (d.ready) throw new HttpError(409, 'Dataset already finalized');
       const name = decodeURIComponent(req.headers['x-filename'] || 'upload.log');
@@ -133,8 +138,8 @@ const routes = [
   [
     'POST',
     /^\/api\/datasets\/([\w-]+)\/finalize$/,
-    (m) => {
-      const d = getDataset(m[1]);
+    (m, req) => {
+      const d = getDataset(m[1], req.owner);
       if (!d) throw new HttpError(404, 'Dataset not found');
       if (!d.pending.length && !d.ready) throw new HttpError(400, 'No log files were found in the upload');
       if (!d.ready) d.finalize();
@@ -144,17 +149,17 @@ const routes = [
   [
     'DELETE',
     /^\/api\/datasets\/([\w-]+)$/,
-    (m) => {
-      if (!deleteDataset(m[1])) throw new HttpError(404, 'Dataset not found');
+    (m, req) => {
+      if (!deleteDataset(m[1], req.owner)) throw new HttpError(404, 'Dataset not found');
       return { ok: true };
     },
   ],
-  ['GET', /^\/api\/datasets\/([\w-]+)\/summary$/, (m) => need(m[1]).summary()],
+  ['GET', /^\/api\/datasets\/([\w-]+)\/summary$/, (m, req) => need(m[1], req.owner).summary()],
   [
     'GET',
     /^\/api\/datasets\/([\w-]+)\/entries$/,
-    (m, _req, url) => {
-      const d = need(m[1]);
+    (m, req, url) => {
+      const d = need(m[1], req.owner);
       const sp = url.searchParams;
       const idx = d.filter(filterParams(sp));
       const offset = Math.max(0, Number(sp.get('offset')) || 0);
@@ -168,8 +173,8 @@ const routes = [
     // Position of an entry within a filtered list (or the nearest following one).
     'GET',
     /^\/api\/datasets\/([\w-]+)\/locate$/,
-    (m, _req, url) => {
-      const d = need(m[1]);
+    (m, req, url) => {
+      const d = need(m[1], req.owner);
       const target = Number(url.searchParams.get('i'));
       const idx = d.filter(filterParams(url.searchParams));
       let lo = 0;
@@ -185,8 +190,8 @@ const routes = [
   [
     'GET',
     /^\/api\/datasets\/([\w-]+)\/entries\/(\d+)$/,
-    (m) => {
-      const d = need(m[1]);
+    (m, req) => {
+      const d = need(m[1], req.owner);
       const i = Number(m[2]);
       if (!(i < d.tl.length)) throw new HttpError(404, 'Entry not found');
       return entryOut(d.tl, i, true);
@@ -195,16 +200,16 @@ const routes = [
   [
     'GET',
     /^\/api\/datasets\/([\w-]+)\/zpa\/overview$/,
-    (m) => {
-      const z = need(m[1]).zpa;
+    (m, req) => {
+      const z = need(m[1], req.owner).zpa;
       return { info: z.info, sessions: z.sessions, events: z.events, states: z.states.map(({ key, ...s }) => s), dnsChecks: z.dnsChecks };
     },
   ],
   [
     'GET',
     /^\/api\/datasets\/([\w-]+)\/zpa\/segments$/,
-    (m) => {
-      const z = need(m[1]).zpa;
+    (m, req) => {
+      const z = need(m[1], req.owner).zpa;
       return { segments: z.segments, history: z.segmentHistory, batches: z.segmentBatches };
     },
   ],
@@ -212,8 +217,8 @@ const routes = [
     // Which received segment domain would a destination match?
     'GET',
     /^\/api\/datasets\/([\w-]+)\/zpa\/match$/,
-    (m, _req, url) => {
-      const z = need(m[1]).zpa;
+    (m, req, url) => {
+      const z = need(m[1], req.owner).zpa;
       const sp = url.searchParams;
       const host = (sp.get('host') || '').trim();
       if (!host) throw new HttpError(400, 'host is required');
@@ -224,12 +229,12 @@ const routes = [
       return { host, port, proto, match, segment: match ? z.segments.find((s) => s.domain === match.domain) : null, mtunnelsSeen: seen };
     },
   ],
-  ['GET', /^\/api\/datasets\/([\w-]+)\/zpa\/apps$/, (m) => need(m[1]).apps],
+  ['GET', /^\/api\/datasets\/([\w-]+)\/zpa\/apps$/, (m, req) => need(m[1], req.owner).apps],
   [
     'GET',
     /^\/api\/datasets\/([\w-]+)\/zpa\/mtunnels$/,
-    (m, _req, url) => {
-      const z = need(m[1]).zpa;
+    (m, req, url) => {
+      const z = need(m[1], req.owner).zpa;
       const sp = url.searchParams;
       const app = sp.get('app');
       const seg = sp.get('segment');
@@ -245,16 +250,16 @@ const routes = [
   [
     'GET',
     /^\/api\/datasets\/([\w-]+)\/errors$/,
-    (m) => {
-      const d = need(m[1]);
+    (m, req) => {
+      const d = need(m[1], req.owner);
       return { zpn: d.zpa.zpnErrors, zia: d.zia.errors, groups: d.triage };
     },
   ],
   [
     'GET',
     /^\/api\/datasets\/([\w-]+)\/zia\/overview$/,
-    (m) => {
-      const d = need(m[1]);
+    (m, req) => {
+      const d = need(m[1], req.owner);
       const z = d.zia;
       return {
         info: z.info,
@@ -267,12 +272,12 @@ const routes = [
       };
     },
   ],
-  ['GET', /^\/api\/datasets\/([\w-]+)\/zia\/hosts$/, (m) => need(m[1]).hosts],
+  ['GET', /^\/api\/datasets\/([\w-]+)\/zia\/hosts$/, (m, req) => need(m[1], req.owner).hosts],
   [
     'GET',
     /^\/api\/datasets\/([\w-]+)\/zia\/flows$/,
-    (m, _req, url) => {
-      const z = need(m[1]).zia;
+    (m, req, url) => {
+      const z = need(m[1], req.owner).zia;
       const sp = url.searchParams;
       const host = sp.get('host');
       const status = sp.get('status');
@@ -288,10 +293,22 @@ const routes = [
 
 // Express-style handler for everything under the mount point (/zcc). Only /api/* is handled here; the
 // static UI is served by express.static from public/zcc.
+// Whose datasets these are: a random per-browser workspace id (HttpOnly cookie). In hosted mode the server sets
+// req.ztpUser from the verified sign-in, and that is used instead.
+function ownerOf(req, res) {
+  if (req.ztpUser) return 'user:' + req.ztpUser;
+  const m = /(?:^|;\s*)ztp_ws=([a-f0-9]{32})(?:;|$)/.exec(req.headers.cookie || '');
+  if (m) return 'ws:' + m[1];
+  const id = crypto.randomBytes(16).toString('hex');
+  res.setHeader('Set-Cookie', `ztp_ws=${id}; Path=/; HttpOnly; SameSite=Strict${req.secure ? '; Secure' : ''}`);
+  return 'ws:' + id;
+}
+
 async function handler(req, res, next) {
   const url = new URL(req.url, 'http://localhost');
   if (!url.pathname.startsWith('/api/')) return next();
   try {
+    req.owner = ownerOf(req, res);
     for (const [method, rx, h] of routes) {
       if (req.method !== method) continue;
       const m = rx.exec(url.pathname);

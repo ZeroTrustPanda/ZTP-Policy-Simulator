@@ -12,20 +12,34 @@ const { FLAG_ZIA, TS_MODE } = require('./parser');
 
 const datasets = new Map();
 
-function listDatasets() {
-  return [...datasets.values()].map((d) => d.meta());
+// Datasets belong to the browser (or, when hosted, the signed-in user) that loaded them: one person's logs are never
+// listed for another. Memory is bounded: a per-dataset text budget, a few datasets per owner, and an idle timeout.
+const MAX_DATASET_BYTES = (Number(process.env.ZCC_MAX_DATASET_MB) || 800) * 1048576;
+const MAX_PER_OWNER = Number(process.env.ZCC_MAX_DATASETS) || 4;
+const IDLE_MS = (Number(process.env.ZCC_DATASET_IDLE_MIN) || 240) * 60000;
+setInterval(() => { const now = Date.now(); for (const [k, d] of datasets) if (now - d.used > IDLE_MS) datasets.delete(k); }, 60000).unref();
+
+const mine = (d, owner) => d && (owner == null || d.owner === owner);
+function listDatasets(owner) {
+  return [...datasets.values()].filter((d) => mine(d, owner)).map((d) => d.meta());
 }
 
-function getDataset(id) {
-  return datasets.get(id) || null;
+function getDataset(id, owner) {
+  const d = datasets.get(id);
+  if (!mine(d, owner)) return null;
+  d.used = Date.now();
+  return d;
 }
 
-function deleteDataset(id) {
-  return datasets.delete(id);
+function deleteDataset(id, owner) {
+  return mine(datasets.get(id), owner) ? datasets.delete(id) : false;
 }
 
-function createDataset(name, source) {
+function createDataset(name, source, owner = null) {
+  const own = [...datasets.values()].filter((d) => d.owner === owner).sort((a, b) => a.used - b.used);
+  while (own.length >= MAX_PER_OWNER) datasets.delete(own.shift().id); // drop the least recently used
   const d = new Dataset(name, source);
+  d.owner = owner;
   datasets.set(d.id, d);
   return d;
 }
@@ -40,9 +54,17 @@ class Dataset {
     this.warnings = [];
     this.ready = false;
     this.filterCache = new Map();
+    this.bytes = 0;
+    this.used = Date.now();
   }
 
   addFiles(files) {
+    const add = files.filter((f) => !f.error).reduce((n, f) => n + (f.text ? f.text.length : 0), 0);
+    if (this.bytes + add > MAX_DATASET_BYTES) {
+      throw Object.assign(new Error(`This selection is more than ${Math.round(MAX_DATASET_BYTES / 1048576)} MB of log text. Choose a shorter time range or fewer components.`), { status: 413 });
+    }
+    this.bytes += add;
+    this.used = Date.now();
     for (const f of files) {
       if (f.error) this.warnings.push(`${f.name}: ${f.error}`);
       else this.pending.push(f);
@@ -226,4 +248,4 @@ function histogram(mt) {
   return { start, bucket, ok, failed };
 }
 
-module.exports = { listDatasets, getDataset, deleteDataset, createDataset };
+module.exports = { listDatasets, getDataset, deleteDataset, createDataset, MAX_DATASET_BYTES };

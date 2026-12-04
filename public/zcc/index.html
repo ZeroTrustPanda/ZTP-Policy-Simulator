@@ -7,6 +7,7 @@
     <title>ZCC Log Explorer</title>
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%232a78d6'/><path d='M4 4h8L4 12h8' stroke='white' stroke-width='2' fill='none'/></svg>" />
+    <script src="../theme.js"></script>
     <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="toolkit.css" />
   </head>
@@ -44,15 +45,41 @@
     <dialog id="loadDialog">
       <form method="dialog" class="dialog-body" id="loadForm">
         <h2>Load ZCC logs</h2>
-        <p class="muted">Logs are parsed by the local server and kept in memory only. Nothing leaves this machine.</p>
+        <p class="muted" id="loadNote">Logs are parsed by the toolkit server and kept in memory only, for you alone. Large bundles are opened here first so you can pick a time range.</p>
 
         <div class="drop" id="dropZone" tabindex="0">
           <strong>Drop a log bundle here</strong>
-          <span class="muted">or click to choose files: exported <code>.zip</code>, <code>ZSATunnel_*.log</code>, rotated <code>.log.zip</code></span>
+          <span class="muted">or click to choose files: exported <code>.zip</code> (any size), <code>ZSATunnel_*.log</code>, rotated <code>.log.zip</code></span>
           <input type="file" id="fileInput" multiple hidden />
         </div>
 
-        <div class="or"><span>or</span></div>
+        <section id="bundlePanel" class="bundle" hidden aria-label="Choose what to load from the bundle">
+          <div class="bundle-head">
+            <div class="bundle-title"><strong id="bName"></strong><div class="muted small" id="bMeta"></div></div>
+            <button type="button" class="btn ghost small" id="bBack">Choose another file</button>
+          </div>
+          <div class="bundle-row">
+            <span class="lbl">Last</span>
+            <div class="seg" id="bPresets" role="group" aria-label="Time range, counted back from the latest logs"></div>
+          </div>
+          <div class="bundle-row">
+            <span class="lbl">From</span><input type="datetime-local" id="bFrom" step="60" />
+            <span class="lbl to">to</span><input type="datetime-local" id="bTo" step="60" />
+          </div>
+          <div class="strip-wrap">
+            <div class="strip" id="bStrip"></div>
+            <div class="strip-axis muted small"><span id="bAxisFrom"></span><span id="bAxisTo"></span></div>
+          </div>
+          <div class="bundle-row wrap"><span class="lbl">Logs</span><div class="chips" id="bGroups"></div></div>
+          <div class="bundle-row wrap" id="bFolderRow"><span class="lbl">Folders</span><div class="chips" id="bFolders"></div></div>
+          <div class="bundle-foot">
+            <div id="bSel" class="small" aria-live="polite"></div>
+            <button type="button" class="btn primary" id="bLoad">Load</button>
+          </div>
+          <div class="progress" id="bProg" hidden><div></div></div>
+        </section>
+
+        <div class="or" id="orRow"><span>or</span></div>
 
         <div class="local-row">
           <div>
