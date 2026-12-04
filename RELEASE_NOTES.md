@@ -1,4 +1,4 @@
-# Zscaler Policy Troubleshooting Toolkit v2.0.0
+# Zscaler Policy Troubleshooting Toolkit v2.1.0
 
 *by ZeroTrustPanda. Formerly the ZeroTrustPanda ZS Policy Simulator, which is now one of four tools in it.*
 
@@ -7,16 +7,35 @@ One local app for working out why traffic was blocked, allowed or bypassed: **�
 ## Downloads
 | Platform | File |
 |---|---|
-| Windows x64 | [ZTP-Policy-Simulator-2.0.0-windows-x64.zip](https://github.com/ZeroTrustPanda/ZTP-Policy-Simulator/raw/main/downloads/v2.0.0/ZTP-Policy-Simulator-2.0.0-windows-x64.zip) → `Zscaler-Troubleshooting-Toolkit.exe` |
-| macOS Apple Silicon | [ZTP-Policy-Simulator-2.0.0-macos-arm64.zip](https://github.com/ZeroTrustPanda/ZTP-Policy-Simulator/raw/main/downloads/v2.0.0/ZTP-Policy-Simulator-2.0.0-macos-arm64.zip) |
-| macOS Intel | [ZTP-Policy-Simulator-2.0.0-macos-x64.zip](https://github.com/ZeroTrustPanda/ZTP-Policy-Simulator/raw/main/downloads/v2.0.0/ZTP-Policy-Simulator-2.0.0-macos-x64.zip) |
+| Windows x64 | [ZTP-Policy-Simulator-2.1.0-windows-x64.zip](https://github.com/ZeroTrustPanda/ZTP-Policy-Simulator/raw/main/downloads/v2.1.0/ZTP-Policy-Simulator-2.1.0-windows-x64.zip) → `Zscaler-Troubleshooting-Toolkit.exe` |
+| macOS Apple Silicon | [ZTP-Policy-Simulator-2.1.0-macos-arm64.zip](https://github.com/ZeroTrustPanda/ZTP-Policy-Simulator/raw/main/downloads/v2.1.0/ZTP-Policy-Simulator-2.1.0-macos-arm64.zip) |
+| macOS Intel | [ZTP-Policy-Simulator-2.1.0-macos-x64.zip](https://github.com/ZeroTrustPanda/ZTP-Policy-Simulator/raw/main/downloads/v2.1.0/ZTP-Policy-Simulator-2.1.0-macos-x64.zip) |
 | Source | clone the repo, or GitHub's "Source code" download on the release |
 
-Checksums: [SHA256SUMS.txt](https://github.com/ZeroTrustPanda/ZTP-Policy-Simulator/raw/main/downloads/v2.0.0/SHA256SUMS.txt)
+Checksums: [SHA256SUMS.txt](https://github.com/ZeroTrustPanda/ZTP-Policy-Simulator/raw/main/downloads/v2.1.0/SHA256SUMS.txt)
 
 No install, no Node.js required. Run it and it opens `http://127.0.0.1:8787` on the home page.
 macOS builds are unsigned — before first run: `codesign --sign - ./Zscaler-Troubleshooting-Toolkit-macos-arm64 && xattr -d com.apple.quarantine ./Zscaler-Troubleshooting-Toolkit-macos-arm64`.
 The zips keep their `ZTP-Policy-Simulator-…` names so the update prompt in 1.8.x finds them.
+
+## New in 2.1.0
+**ZCC Log Explorer**
+- **Bundles of any size.** Drop the exported `.zip` and the browser reads its index (no upload yet), then lets you pick a time range (last 1 h / 6 h / 24 h / 3 days / 7 days / everything, a from–to range, or a day on the activity strip), log types and device folders. Only those logs are sent. Fixes "Failed to fetch" on large exports; a 1.87 GB real export indexes in ~0.1 s and a 24-hour slice (~290 MB of log text) loads in ~15 s.
+- **User and device.** The Overview shows the Client Connector login, device name, OS and device ID found in the bundle. **▶ Simulate** (now a one-click column in Web Traffic and Applications) runs as that user on that device.
+- Datasets belong to the browser that loaded them; per-dataset size limits; this computer's logs load newest first.
+
+**Policy Simulator**
+- **Connect and load in one step**, straight to Simulate (ZPA without a known customer ID is skipped with instructions instead of blocking).
+- **Full reasons:** a plain-language "why" under the deciding rule; firewall scope by path (Z-Tunnel 2.0, Z-Tunnel 1.0 / PAC with *Enable Firewall for Z-Tunnel 1.0 and PAC Road Warriors*, locations with *Enable Firewall*); disabled rules that would change the outcome; every ZPA posture requirement, even when posture is one of several conditions.
+- **Client Connector accuracy:** app profiles matched per platform in rule order; the Default forwarding profile for app profiles that name none; Z-Tunnel 1.0 vs 2.0 read correctly; a Zscaler-hosted PAC returning a Service Edge IP counts as Zscaler.
+- **Recent simulations** with one-click re-run, **🔗 Copy link** (shareable; no credentials or policy data in it) and **⧉ Copy summary** for tickets.
+- Hand-offs from the other tools wait in a banner until policies are loaded, then run; results scroll into view.
+
+**Everything**
+- **Light and dark themes in the Zscaler palette**, following your system setting; one switch for every tool.
+- **UX pass** across every screen at desktop, laptop and phone widths: no clipped text, overflowing panels or sideways scrolling.
+- Several people can use one server against different tenants at once (separate sessions, tokens and results).
+- The standalone apps run with a larger memory limit for big log selections.
 
 ## New in 2.0.0
 - **Renamed to the Zscaler Policy Troubleshooting Toolkit**, with a home page that opens each tool and a **Troubleshooting** section in the left menu.
